@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { connectToDB } from "@/lib/db";
 import ChatHistory from "@/models/ChatHistory";
 import { currentUser } from "@clerk/nextjs/server";
+import { mongoErrorMessage } from "@/lib/mongoErrors";
 
 export async function POST(req: Request) {
   try {
@@ -52,7 +53,7 @@ export async function POST(req: Request) {
   } catch (error: unknown) {
     console.error("[INVITE ERROR]:", error);
     return NextResponse.json(
-      { error: "Failed to manage invite." }, 
+      { error: mongoErrorMessage(error, "Failed to manage invite.") },
       { status: 500 }
     );
   }

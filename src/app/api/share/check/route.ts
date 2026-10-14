@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { connectToDB } from "@/lib/db";
 import ChatHistory from "@/models/ChatHistory";
 import { currentUser } from "@clerk/nextjs/server";
+import { mongoErrorMessage } from "@/lib/mongoErrors";
 
 export async function GET(req: Request) {
   try {
@@ -45,6 +46,9 @@ export async function GET(req: Request) {
     return NextResponse.json({ role: "none" });
   } catch (error) {
     console.error("[SHARE CHECK ERROR]:", error);
-    return NextResponse.json({ error: "Internal Server Error" }, { status: 500 });
+    return NextResponse.json(
+      { error: mongoErrorMessage(error, "Internal Server Error") },
+      { status: 500 }
+    );
   }
 }

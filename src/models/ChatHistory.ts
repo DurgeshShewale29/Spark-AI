@@ -13,6 +13,8 @@ const ChatHistorySchema = new mongoose.Schema({
   title: { type: String, required: true },
   messages: { type: Array, default: [] },
   framework: { type: String, default: "nextjs" },
+  stackMode: { type: String, enum: ["auto", "preset", "custom"], default: "preset" },
+  customStack: { type: String, default: "" },
   files: { type: Object, default: {} }, 
   isPinned: { type: Boolean, default: false },
   isDeleted: { type: Boolean, default: false }, 

@@ -1,23 +1,32 @@
-import OpenAI from "openai";
 import { NextResponse } from "next/server";
 import { getAvailableApiKey } from "@/lib/apiKeyManager";
+import { completeText } from "@/lib/aiClient";
+import { rateLimit, clientKeyFromRequest } from "@/lib/rateLimit";
 
 export const maxDuration = 60;
 
 export async function POST(req: Request) {
   try {
-    const { prompt, customApiKey } = await req.json();
-    
-    const apiKey = getAvailableApiKey(customApiKey);
-
-    if (!apiKey) {
-      return NextResponse.json({ error: "API Key pool is empty" }, { status: 500 });
+    const rl = rateLimit(`enhance:${clientKeyFromRequest(req)}`, 30, 60_000);
+    if (!rl.ok) {
+      return NextResponse.json(
+        { error: "Rate limit exceeded. Try again shortly." },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+      );
     }
 
-    const openai = new OpenAI({ 
-      apiKey: apiKey, 
-      baseURL: apiKey.startsWith('gsk_') ? 'https://api.groq.com/openai/v1' : undefined 
-    });
+    const { prompt, customApiKey } = await req.json();
+    if (!prompt || typeof prompt !== "string") {
+      return NextResponse.json({ error: "Prompt is required" }, { status: 400 });
+    }
+
+    let apiKey: string;
+    try {
+      apiKey = getAvailableApiKey(customApiKey);
+    } catch (keyErr) {
+      const message = keyErr instanceof Error ? keyErr.message : "Invalid API key";
+      return NextResponse.json({ error: message }, { status: 400 });
+    }
 
     const systemPrompt = `
       You are an expert Frontend Architect and Master UI/UX Designer.
@@ -34,20 +43,20 @@ export async function POST(req: Request) {
       Return ONLY the enhanced prompt text. Do not include quotes, conversational filler, intro, or outro.
     `;
 
-    const res = await openai.chat.completions.create({
-      model: "llama-3.3-70b-versatile",
-      messages: [
-        { role: "system", content: systemPrompt },
-        { role: "user", content: "User Request: " + prompt }
-      ]
-    });
-    
-    const enhancedPrompt = res.choices[0].message.content?.trim() || prompt;
+    const enhancedPrompt =
+      (
+        await completeText({
+          apiKey,
+          system: systemPrompt,
+          user: "User Request: " + prompt,
+          maxTokens: 512,
+        })
+      ).trim() || prompt;
 
     return NextResponse.json({ enhancedPrompt });
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Enhance Error:", error);
-    return NextResponse.json({ error: error.message || "Failed to enhance prompt" }, { status: 500 });
+    const message = error instanceof Error ? error.message : "Failed to enhance prompt";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

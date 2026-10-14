@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { connectToDB } from "@/lib/db";
 import AdminUser from "@/models/AdminUser";
 import { currentUser } from "@clerk/nextjs/server";
+import { mongoErrorMessage } from "@/lib/mongoErrors";
 
 export async function GET() {
   try {
@@ -30,7 +31,10 @@ export async function GET() {
       admins: isCurrentUserPrimary ? admins : [] // Only send the list to the Primary Admin
     });
   } catch (error) {
-    return NextResponse.json({ error: "Auth Check Failed" }, { status: 500 });
+    return NextResponse.json(
+      { error: mongoErrorMessage(error, "Auth Check Failed") },
+      { status: 500 }
+    );
   }
 }
 

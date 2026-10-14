@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { connectToDB } from "@/lib/db";
 import GlobalRule from "@/models/GlobalRule";
 import { getAvailableApiKey } from "@/lib/apiKeyManager";
+import { requireAdmin } from "@/lib/requireAdmin";
 
 export const maxDuration = 60;
 
@@ -20,6 +21,11 @@ type ChatMessage = {
 
 export async function POST(req: Request) {
   try {
+    const admin = await requireAdmin();
+    if (!admin.ok) {
+      return NextResponse.json({ error: admin.error }, { status: admin.status });
+    }
+
     const { messages, customApiKey } = await req.json();
     
     const apiKey = getAvailableApiKey(customApiKey);

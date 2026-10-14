@@ -15,11 +15,17 @@ import {
 type Rule = {
   _id: string;
   content: string;
-  category: string;
+  ruleType?: string;
+  scope?: string;
+  category?: string; // virtual from API for display
   isActive: boolean;
   isDeleted?: boolean;
   createdAt: string;
 };
+
+function ruleLabel(rule: Rule) {
+  return rule.category || rule.ruleType || "general";
+}
 
 type AdminRecord = {
   _id: string;
@@ -113,7 +119,7 @@ function AdminDashboardContent() {
   const [isManageAdminsOpen, setIsManageAdminsOpen] = useState(false);
 
   const [newRuleContent, setNewRuleContent] = useState("");
-  const [newRuleCategory, setNewRuleCategory] = useState("manual-injection");
+  const [newRuleCategory, setNewRuleCategory] = useState("project-directive");
   const [isCreating, setIsCreating] = useState(false);
   const [newAdminEmail, setNewAdminEmail] = useState("");
   const [isAddingAdmin, setIsAddingAdmin] = useState(false);
@@ -407,7 +413,7 @@ function AdminDashboardContent() {
 
   const filteredRules = rules.filter(rule => {
     const safeContent = (rule.content || "").toLowerCase();
-    const safeCategory = (rule.category || "").toLowerCase();
+    const safeCategory = ruleLabel(rule).toLowerCase();
     const matchesSearch = safeContent.includes(safeQuery) || safeCategory.includes(safeQuery);
     
     if (activeFilter === 'trash') return matchesSearch && rule.isDeleted;
@@ -601,11 +607,11 @@ function AdminDashboardContent() {
               <div>
                 <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">Category / Tag</label>
                 <select value={newRuleCategory} onChange={(e) => setNewRuleCategory(e.target.value)} className="w-full bg-gray-950 border border-gray-800 rounded-xl px-4 py-3 text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all appearance-none cursor-pointer">
-                  <option value="manual-injection">manual-injection (General)</option>
-                  <option value="architecture">architecture</option>
-                  <option value="ui-ux">ui-ux</option>
-                  <option value="security">security</option>
-                  <option value="performance">performance</option>
+                  <option value="project-directive">project-directive (General)</option>
+                  <option value="frontend">frontend</option>
+                  <option value="backend">backend</option>
+                  <option value="database">database</option>
+                  <option value="config">config</option>
                 </select>
               </div>
               <div>
@@ -788,8 +794,8 @@ function AdminDashboardContent() {
                       <div className="flex gap-4 items-start justify-between group">
                         <div className="flex-1">
                           <div className="flex items-center gap-3 mb-2">
-                            <span className={`text-[10px] uppercase tracking-wider font-bold px-2 py-1 rounded border ${rule.category === 'auto-learned' ? 'bg-purple-500/10 border-purple-500/20 text-purple-400' : rule.category === 'manual-injection' ? 'bg-yellow-500/10 border-yellow-500/20 text-yellow-500' : 'bg-blue-500/10 border-blue-500/20 text-blue-400'}`}>
-                              {rule.category === 'manual-injection' ? <Zap size={10} className="inline mr-1" /> : null}{rule.category}
+                            <span className={`text-[10px] uppercase tracking-wider font-bold px-2 py-1 rounded border ${ruleLabel(rule) === 'auto-learned' ? 'bg-purple-500/10 border-purple-500/20 text-purple-400' : ruleLabel(rule) === 'manual-injection' || ruleLabel(rule) === 'project-directive' ? 'bg-yellow-500/10 border-yellow-500/20 text-yellow-500' : 'bg-blue-500/10 border-blue-500/20 text-blue-400'}`}>
+                              {ruleLabel(rule) === 'manual-injection' || ruleLabel(rule) === 'project-directive' ? <Zap size={10} className="inline mr-1" /> : null}{ruleLabel(rule)}
                             </span>
                             <span className="flex items-center gap-1 text-xs text-gray-500 font-mono"><Clock size={12} /> {new Date(rule.createdAt).toLocaleString()}</span>
                             {rule.isDeleted ? <span className="text-[10px] uppercase tracking-wider font-bold px-2 py-1 rounded bg-red-500/10 border border-red-500/20 text-red-400">In Trash</span> : !rule.isActive && <span className="text-[10px] uppercase tracking-wider font-bold px-2 py-1 rounded bg-yellow-500/10 border border-yellow-500/20 text-yellow-500">Disabled</span>}

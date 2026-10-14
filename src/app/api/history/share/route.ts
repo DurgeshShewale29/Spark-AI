@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getAuth } from "@clerk/nextjs/server";
 import { connectToDB } from "@/lib/db";
 import ChatHistory from "@/models/ChatHistory";
+import { mongoErrorMessage } from "@/lib/mongoErrors";
 
 export async function POST(req: NextRequest) {
   try {
@@ -31,6 +32,9 @@ export async function POST(req: NextRequest) {
   } catch (error: unknown) {
     // 🚀 FIXED: Replaced 'any' with 'unknown' for proper TypeScript error handling
     console.error("[SHARE_ERROR]", error);
-    return NextResponse.json({ error: "Failed to update share status" }, { status: 500 });
+    return NextResponse.json(
+      { error: mongoErrorMessage(error, "Failed to update share status") },
+      { status: 500 }
+    );
   }
 }

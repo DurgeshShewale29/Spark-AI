@@ -1,26 +1,60 @@
 import { NextResponse } from "next/server";
 import { connectToDB } from "@/lib/db";
-import GlobalRule from "@/models/GlobalRule";
+import GlobalRule, { mapCategoryToRuleFields } from "@/models/GlobalRule";
+import { currentUser } from "@clerk/nextjs/server";
+import { mongoErrorMessage } from "@/lib/mongoErrors";
+import { rateLimit, clientKeyFromRequest } from "@/lib/rateLimit";
+import { requireAdmin } from "@/lib/requireAdmin";
 
+/**
+ * Auto-learn endpoint used by the IDE when the model emits <NEW_RULE>.
+ * Authenticated users may submit candidates; only admins create active rules.
+ * Non-admin submissions are stored inactive until an admin activates them.
+ */
 export async function POST(req: Request) {
   try {
-    const { content, category } = await req.json();
-    
-    if (!content) {
-      return new NextResponse("Rule content is required", { status: 400 });
+    const rl = rateLimit(`rules-add:${clientKeyFromRequest(req)}`, 20, 60_000);
+    if (!rl.ok) {
+      return NextResponse.json(
+        { error: "Too many rule submissions. Try again shortly." },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+      );
     }
 
-    // Save the text to MongoDB
+    const user = await currentUser();
+    if (!user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const { content, category, ruleType, scope } = await req.json();
+    if (!content || typeof content !== "string" || !content.trim()) {
+      return NextResponse.json({ error: "Rule content is required" }, { status: 400 });
+    }
+
+    const admin = await requireAdmin();
+    const activateNow = admin.ok;
+
     await connectToDB();
-    const newRule = await GlobalRule.create({ 
-      content, 
-      category: category || "general",
-      embedding: [] // Disabled embeddings 
+    const mapped = mapCategoryToRuleFields(category || "auto-learned");
+    const newRule = await GlobalRule.create({
+      content: content.trim(),
+      ruleType: ruleType || mapped.ruleType,
+      scope: scope || mapped.scope,
+      embedding: [],
+      isActive: activateNow,
+      isDeleted: false,
     });
 
-    return NextResponse.json({ success: true, rule: newRule });
+    return NextResponse.json({
+      success: true,
+      rule: newRule,
+      pendingReview: !activateNow,
+    });
   } catch (error) {
     console.error("[GLOBAL_RULE_ADD_ERROR]", error);
-    return new NextResponse("Internal Server Error", { status: 500 });
+    return NextResponse.json(
+      { error: mongoErrorMessage(error, "Internal Server Error") },
+      { status: 500 }
+    );
   }
 }

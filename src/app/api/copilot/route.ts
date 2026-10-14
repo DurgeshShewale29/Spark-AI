@@ -1,24 +1,31 @@
-import { NextResponse } from 'next/server';
-import OpenAI from "openai";
+import { NextResponse } from "next/server";
 import { getAvailableApiKey } from "@/lib/apiKeyManager";
+import { completeText } from "@/lib/aiClient";
+import { rateLimit, clientKeyFromRequest } from "@/lib/rateLimit";
 
 export async function POST(req: Request) {
   try {
+    const rl = rateLimit(`copilot:${clientKeyFromRequest(req)}`, 40, 60_000);
+    if (!rl.ok) {
+      return NextResponse.json(
+        { error: "Rate limit exceeded" },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+      );
+    }
+
     const { prefix, suffix } = await req.json();
 
-    if (typeof prefix !== 'string' || typeof suffix !== 'string') {
-      return NextResponse.json({ error: 'Prefix and suffix are required' }, { status: 400 });
+    if (typeof prefix !== "string" || typeof suffix !== "string") {
+      return NextResponse.json({ error: "Prefix and suffix are required" }, { status: 400 });
     }
 
-    const apiKey = getAvailableApiKey();
-    if (!apiKey) {
-      return NextResponse.json({ error: 'Groq API key is not configured' }, { status: 500 });
+    let apiKey: string;
+    try {
+      apiKey = getAvailableApiKey();
+    } catch (keyErr) {
+      const message = keyErr instanceof Error ? keyErr.message : "Invalid API key";
+      return NextResponse.json({ error: message }, { status: 500 });
     }
-
-    const openai = new OpenAI({ 
-      apiKey: apiKey, 
-      baseURL: apiKey.startsWith('gsk_') ? 'https://api.groq.com/openai/v1' : undefined 
-    });
 
     const prompt = `You are an expert AI coding assistant. I will provide you with the exact code BEFORE the cursor (PREFIX) and the exact code AFTER the cursor (SUFFIX).
 Your task is to provide the exact code that should be inserted AT THE CURSOR.
@@ -34,20 +41,22 @@ ${prefix}
 SUFFIX:
 ${suffix}`;
 
-    const res = await openai.chat.completions.create({
-      model: "llama-3.3-70b-versatile",
-      messages: [{ role: "user", content: prompt }],
-      max_tokens: 256,
-      temperature: 0.1
+    const completion = await completeText({
+      apiKey,
+      user: prompt,
+      maxTokens: 256,
+      temperature: 0.1,
     });
 
-    const completion = res.choices[0].message.content || "";
-    // Aggressively strip markdown if the model hallucinated it
-    let cleanCompletion = completion.replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/i, '').trim();
+    const cleanCompletion = completion
+      .replace(/^```[a-z]*\n?/i, "")
+      .replace(/\n?```$/i, "")
+      .trim();
 
     return NextResponse.json({ completion: cleanCompletion });
-  } catch (error: any) {
-    console.error('Autocomplete error:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+  } catch (error: unknown) {
+    console.error("Autocomplete error:", error);
+    const message = error instanceof Error ? error.message : "Autocomplete failed";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
