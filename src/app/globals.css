@@ -3,34 +3,237 @@
 @tailwind utilities;
 
 :root {
-  --foreground-rgb: 255, 255, 255;
-  --background-start-rgb: 10, 10, 10;
-  --background-end-rgb: 0, 0, 0;
+  /* Graphite studio — restrained, product-like */
+  --spark-bg: #0e1014;
+  --spark-bg-elevated: #151820;
+  --spark-bg-panel: #12151b;
+  --spark-bg-soft: #1a1e27;
+  --spark-border: #2a303c;
+  --spark-border-soft: #222731;
+  --spark-text: #eceae4;
+  --spark-text-muted: #8b929e;
+  --spark-text-faint: #5c6470;
+  --spark-accent: #d4a017;
+  --spark-accent-strong: #e8b84a;
+  --spark-accent-dim: rgba(212, 160, 23, 0.14);
+  --spark-signal: #3d8bfd;
+  --spark-danger: #e85d5d;
+  --spark-success: #3d9a6e;
+  --spark-warning: #d4a017;
+  --spark-font-display: var(--font-display), ui-sans-serif, system-ui, sans-serif;
+  --spark-font-body: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --spark-font-mono: var(--font-mono), ui-monospace, monospace;
+  --foreground-rgb: 236, 234, 228;
+  --background-start-rgb: 14, 16, 20;
+  --background-end-rgb: 14, 16, 20;
 }
 
 body {
-  color: rgb(var(--foreground-rgb));
-  background: linear-gradient(
-      to bottom,
-      transparent,
-      rgb(var(--background-end-rgb))
-    )
-    rgb(var(--background-start-rgb));
+  color: var(--spark-text);
+  background-color: var(--spark-bg);
+  font-family: var(--spark-font-body);
   min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
 }
 
-/* Custom Scrollbar for Chat */
+.spark-shell {
+  background-color: var(--spark-bg);
+  color: var(--spark-text);
+  font-family: var(--spark-font-body);
+}
+
+/* Chat rail: never let w-full win over the IDE column on desktop */
+@media (min-width: 1024px) {
+  .spark-chat-rail {
+    width: 320px !important;
+    min-width: 320px !important;
+    max-width: 320px !important;
+    flex: 0 0 320px !important;
+    height: 100% !important;
+  }
+
+  .spark-workspace-pane {
+    flex: 1 1 0% !important;
+    min-width: 0 !important;
+    height: 100% !important;
+  }
+}
+
+.spark-display {
+  font-family: var(--spark-font-display);
+}
+
+.spark-mono {
+  font-family: var(--spark-font-mono);
+}
+
+/* Atmosphere: fine grid + soft vignette (no neon orbs) */
+.spark-atmosphere {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 80% 55% at 50% -10%, rgba(212, 160, 23, 0.07), transparent 55%),
+    radial-gradient(ellipse 60% 40% at 100% 100%, rgba(61, 139, 253, 0.04), transparent 50%),
+    linear-gradient(180deg, #12151b 0%, var(--spark-bg) 45%, #0b0d11 100%);
+}
+
+.spark-atmosphere::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0.35;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.03) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 40%, black, transparent);
+}
+
+@keyframes spark-rise {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes spark-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes spark-brand {
+  from {
+    opacity: 0;
+    letter-spacing: 0.18em;
+  }
+  to {
+    opacity: 1;
+    letter-spacing: 0.04em;
+  }
+}
+
+.spark-anim-rise {
+  animation: spark-rise 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.spark-anim-fade {
+  animation: spark-fade 0.7s ease both;
+}
+
+.spark-anim-brand {
+  animation: spark-brand 0.8s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.spark-composer {
+  background: var(--spark-bg-elevated);
+  border: 1px solid var(--spark-border);
+  border-radius: 16px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.spark-composer:focus-within {
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+
+.spark-composer-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--spark-text-muted);
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.spark-composer-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--spark-text);
+}
+
+.spark-composer-btn:disabled {
+  opacity: 0.35;
+}
+
+.spark-composer-send {
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  background: #f4f4f5;
+  color: #111;
+  border: none;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.spark-composer-send:hover:not(:disabled) {
+  background: #fff;
+}
+
+.spark-composer-send:disabled {
+  opacity: 0.28;
+}
+
+.spark-composer-stop {
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  background: #111;
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.spark-starter {
+  color: var(--spark-text-muted);
+  border-bottom: 1px solid transparent;
+  transition: color 0.2s ease, border-color 0.2s ease;
+}
+
+.spark-starter:hover {
+  color: var(--spark-text);
+  border-bottom-color: var(--spark-accent);
+}
+
+/* Clerk modal — match Spark graphite even if appearance lags */
+:root {
+  --clerk-color-background: #151820;
+  --clerk-color-foreground: #eceae4;
+  --clerk-color-primary: #d4a017;
+  --clerk-color-primary-foreground: #1a1408;
+  --clerk-color-muted: #1a1e27;
+  --clerk-color-muted-foreground: #8b929e;
+  --clerk-color-input: #12151b;
+  --clerk-color-input-foreground: #eceae4;
+  --clerk-color-neutral: #8b929e;
+  --clerk-color-border: #2a303c;
+  --clerk-color-ring: #d4a017;
+  --clerk-color-danger: #e85d5d;
+  --clerk-color-success: #3d9a6e;
+  --clerk-color-warning: #d4a017;
+  --clerk-color-modal-backdrop: rgba(0, 0, 0, 0.72);
+  --clerk-border-radius: 0.75rem;
+  --clerk-font-family: var(--spark-font-body);
+}
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 ::-webkit-scrollbar-track {
-  background: #1e1e1e; 
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #333; 
+  background: #2f3540;
   border-radius: 4px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #444; 
+  background: #3d4450;
 }

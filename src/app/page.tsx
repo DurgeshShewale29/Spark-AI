@@ -9,15 +9,54 @@ import type { FitAddon } from 'xterm-addon-fit';
 import Editor from "@monaco-editor/react";
 import { useRouter } from "next/navigation";
 import {
-  Loader2, Wand2, Box, Zap, Code, Eye,
+  Loader2, Wand2, Box, Code, Eye,
   RefreshCw, Maximize, Minimize, Settings, X, History, MoreVertical,
-  Edit2, Pin, Trash2, Check, ChevronLeft, ChevronUp, Plus, Upload, Send, Bot, ChevronDown, FileArchive, AlertTriangle, Github, Mic, Image as ImageIcon, FileCode2, Square, RotateCcw, LayoutTemplate,
-  Share2, Copy, CheckCheck, Inbox, ShieldAlert, Terminal as TerminalIcon, Folder, FolderOpen, ChevronRight
+  Edit2, Pin, Trash2, Check, ChevronLeft, ChevronUp, ArrowUp, Plus, Upload, Bot, ChevronDown, FileArchive, AlertTriangle, Github, Mic, Image as ImageIcon, FileCode2, Square, RotateCcw,
+  Share2, Copy, CheckCheck, Inbox, ShieldAlert, Terminal as TerminalIcon, Folder, FolderOpen, ChevronRight, Bug, Paperclip,
+  SquareSplitVertical, MoreHorizontal, ExternalLink, PanelRightClose, PanelRightOpen, Files,
+  PanelLeftClose, PanelLeft
 } from "lucide-react";
 import { useAuth, SignInButton, SignUpButton, UserButton, useUser } from "@clerk/nextjs";
 import type Pusher from "pusher-js";
 import type { Channel } from "pusher-js";
-
+import SparkIdeMenuBar, {
+  SparkAboutDialog,
+  type SparkMenuAction,
+} from "@/components/SparkIdeMenuBar";
+import { sanitizeAndPrepareFiles } from "@/lib/sanitizeFiles";
+import { parseGenerateStream, visibleStreamText } from "@/lib/streamParser";
+import {
+  convertToFileSystemTree,
+  getFsSnapshot,
+  applyFsDiff,
+} from "@/lib/webcontainerFs";
+import {
+  parseReviewText,
+  isChatDebugFixIntent,
+  extractReviewFromChat,
+} from "@/lib/agents/debugFindings";
+import { extractPlotFromText } from "@/lib/agents/plotFormat";
+import { extractThinking } from "@/lib/agents/thinking";
+import type { AgentMode, ArchitecturePlot } from "@/lib/agents/types";
+import {
+  JS_PRESETS,
+  resolveProjectProfile,
+  detectProfileFromFiles,
+  formatRunGuidance,
+  bootFrameworkId,
+  type StackSelectionMode,
+  type ProjectProfile,
+} from "@/lib/projectProfile";
+import {
+  AgentStepTimeline,
+  ContinueBanner,
+  DebugChecklist,
+  PlanCard,
+  parseDebugChecklist,
+  renderProse,
+  splitAgentAndProse,
+  stripDebugChecklist,
+} from "@/components/sparkRunUi";
 
 interface ISpeechRecognitionEvent {
   resultIndex: number;
@@ -55,51 +94,7 @@ interface IWindow extends Window {
 
 type ProjectFiles = Record<string, string>;
 
-export const convertToFileSystemTree = (files: Record<string, string>) => {
-  const tree: any = {};
-  for (const [path, contents] of Object.entries(files)) {
-    const parts = path.replace(/^\//, '').split('/');
-    let current = tree;
-    for (let i = 0; i < parts.length - 1; i++) {
-      const part = parts[i];
-      if (!current[part]) current[part] = { directory: {} };
-      current = current[part].directory;
-    }
-    current[parts[parts.length - 1]] = { file: { contents } };
-  }
-  return tree;
-};
-
-export const getFsSnapshot = async (vm: any, dir = ''): Promise<Record<string, string>> => {
-  const snapshot: Record<string, string> = {};
-  let entries;
-  try { entries = await vm.fs.readdir(dir || '/', { withFileTypes: true }); }
-  catch(e) { return snapshot; }
-  for (const entry of entries) {
-    if (['node_modules', '.git', '.next'].includes(entry.name)) continue;
-    const fullPath = dir ? `${dir}/${entry.name}` : entry.name;
-    if (entry.isDirectory()) {
-      Object.assign(snapshot, await getFsSnapshot(vm, fullPath));
-    } else {
-      try { snapshot[fullPath] = await vm.fs.readFile(fullPath, 'utf-8'); } catch (e) {}
-    }
-  }
-  return snapshot;
-};
-
-export const applyFsDiff = async (vm: any, diff: { create: Record<string, string>, destroy: string[] }) => {
-  for (const file of diff.destroy) {
-    try { await vm.fs.rm(file, { recursive: true }); } catch(e) {}
-  }
-  for (const [file, content] of Object.entries(diff.create)) {
-    const parts = file.split('/');
-    parts.pop();
-    if (parts.length > 0) {
-      try { await vm.fs.mkdir(parts.join('/'), { recursive: true }); } catch(e) {}
-    }
-    await vm.fs.writeFile(file, content);
-  }
-};
+export { convertToFileSystemTree, getFsSnapshot, applyFsDiff };
 
 type Message = {
   id?: string;
@@ -108,6 +103,7 @@ type Message = {
   image?: string;
   images?: string[];
   fileSnapshot?: ProjectFiles;
+  thinking?: string;
 };
 
 type ChatSession = {
@@ -115,6 +111,10 @@ type ChatSession = {
   title: string;
   messages: Message[];
   framework: string;
+  /** Stack picker mode when the project was saved (auto / preset / custom). */
+  stackMode?: StackSelectionMode;
+  /** Free-form custom stack string when stackMode === "custom". */
+  customStack?: string;
   files: ProjectFiles;
   isPinned: boolean;
   isDeleted?: boolean;
@@ -129,29 +129,78 @@ const generateUniqueId = () => {
   return `chat_${Date.now()}_${Math.random().toString(36).substring(2, 11)}`;
 };
 
-const renderMessage = (content: string) => {
-  const parts = content.split(/```([\s\S]*?)```/g);
+const ThinkingBlock = ({
+  thinking,
+  expanded,
+  onToggle,
+}: {
+  thinking: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) => {
+  if (!thinking.trim()) return null;
+  const secs = Math.max(1, Math.round(thinking.length / 180));
+  return (
+    <div className="mb-3 rounded-xl border border-violet-500/20 bg-violet-500/5 overflow-hidden">
+      <button
+        type="button"
+        onClick={onToggle}
+        className="w-full flex items-center justify-between px-3 py-2 text-left text-[11px] font-semibold text-violet-300/90 hover:bg-violet-500/10"
+      >
+        <span>Thinking · ~{secs}s</span>
+        <ChevronDown className={`w-3.5 h-3.5 transition-transform ${expanded ? "rotate-180" : ""}`} />
+      </button>
+      {expanded && (
+        <div className="px-3 pb-3 text-[12px] text-violet-100/70 whitespace-pre-wrap border-t border-violet-500/10 pt-2">
+          {thinking.replace(/<<<SPARK_THINKING>>>|<<<END_SPARK_THINKING>>>/g, "").trim()}
+        </div>
+      )}
+    </div>
+  );
+};
 
-  return parts.map((part, index) => {
+const renderMessage = (content: string, opts?: { live?: boolean }) => {
+  const { thinking, rest } = extractThinking(content);
+  const body = rest || content;
+  const live = !!opts?.live || /▍\s*$/.test(body);
+  const cleanedBody = body.replace(/\s*▍\s*$/, "");
+  const { agentText, prose } = splitAgentAndProse(cleanedBody);
+  const checklist = parseDebugChecklist(prose);
+  const proseNoChecklist = stripDebugChecklist(prose);
+  const parts = proseNoChecklist.split(/```([\s\S]*?)```/g);
+
+  const nodes = parts.map((part, index) => {
     if (index % 2 === 1) {
-      const lines = part.split('\n');
-      const code = lines.slice(1).join('\n').trim() || part;
+      const lines = part.split("\n");
+      const code = lines.slice(1).join("\n").trim() || part;
       return (
-        <div key={index} className="my-4 bg-[#0a0a0a] border border-gray-700/60 rounded-xl p-4 font-mono text-[13px] leading-relaxed overflow-x-auto text-emerald-400 shadow-[inset_0_2px_10px_rgba(0,0,0,0.2)]">
+        <div
+          key={index}
+          className="my-4 bg-[#0a0a0a] border border-gray-700/60 rounded-xl p-4 font-mono text-[13px] leading-relaxed overflow-x-auto text-emerald-400 shadow-[inset_0_2px_10px_rgba(0,0,0,0.2)]"
+        >
           <pre>{code}</pre>
         </div>
       );
     }
-
-    const boldParts = part.split(/\*\*(.*?)\*\*/g);
-    return (
-      <span key={index}>
-        {boldParts.map((bp, i) =>
-          i % 2 === 1 ? <strong key={i} className="font-bold text-white tracking-wide">{bp}</strong> : <span key={i}>{bp}</span>
-        )}
-      </span>
-    );
+    return renderProse(part, `p${index}`);
   });
+
+  return (
+    <>
+      {thinking ? (
+        <div className="mb-3 rounded-xl border border-violet-500/20 bg-violet-500/5 px-3 py-2 text-[12px] text-violet-100/70 whitespace-pre-wrap">
+          <div className="text-[11px] font-semibold text-violet-300/90 mb-1">Thinking</div>
+          {thinking}
+        </div>
+      ) : null}
+      {agentText ? (
+        <AgentStepTimeline text={agentText} live={live} keyPrefix="msg-steps" />
+      ) : null}
+      {nodes}
+      {live ? <span className="text-blue-400 animate-pulse"> ▍</span> : null}
+      <DebugChecklist items={checklist} />
+    </>
+  );
 };
 
 type UIFileNode = { type: 'file'; name: string; originalPath: string; };
@@ -240,20 +289,17 @@ const FileTree = ({ files, selectedFile, onSelect }: { files: Record<string, str
   });
 
   return (
-    <div className="w-56 bg-[#0A0C10] border-r border-gray-800 flex flex-col h-full overflow-y-auto custom-scrollbar shrink-0">
-      <div className="p-3 text-[10px] font-bold text-gray-500 uppercase tracking-widest sticky top-0 bg-[#0A0C10]/90 backdrop-blur-sm z-10">Explorer</div>
-      <div className="flex flex-col pb-4">
-        {rootNodes.map(node => (
-          <FileTreeNode
-            key={node.name}
-            node={node}
-            level={0}
-            selectedFile={selectedFile}
-            onSelect={onSelect}
-            defaultExpanded={true}
-          />
-        ))}
-      </div>
+    <div className="flex flex-col w-full pb-4">
+      {rootNodes.map(node => (
+        <FileTreeNode
+          key={node.name}
+          node={node}
+          level={0}
+          selectedFile={selectedFile}
+          onSelect={onSelect}
+          defaultExpanded={true}
+        />
+      ))}
     </div>
   );
 };
@@ -273,14 +319,24 @@ function HomeContent() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [isUpdating, setIsUpdating] = useState(false);
   const [isEnhancing, setIsEnhancing] = useState(false);
+  /** Compile/runtime errors collected from preview + terminal for Fix with AI */
+  const [runtimeErrors, setRuntimeErrors] = useState<string[]>([]);
+  const runtimeErrorsRef = useRef<string[]>([]);
+  runtimeErrorsRef.current = runtimeErrors;
 
   const [isGeneratingRemote, setIsGeneratingRemote] = useState(false);
   const [isArchitectingRemote, setIsArchitectingRemote] = useState(false);
   const [isRefactoringRemote, setIsRefactoringRemote] = useState(false);
 
   const [files, setFiles] = useState<ProjectFiles | null>(null);
-  const [activeView, setActiveView] = useState<'code' | 'preview'>('preview');
+  const [activeView, setActiveView] = useState<'code' | 'preview'>('code');
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [navHistory, setNavHistory] = useState<string[]>([]);
+  const [navIndex, setNavIndex] = useState(-1);
+  const navSilentRef = useRef(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
 
   useEffect(() => {
     if (files && !selectedFile) {
@@ -289,11 +345,31 @@ function HomeContent() {
     }
   }, [files, selectedFile]);
 
+  useEffect(() => {
+    if (!selectedFile || navSilentRef.current) {
+      navSilentRef.current = false;
+      return;
+    }
+    setNavHistory((prev) => {
+      const trimmed = prev.slice(0, navIndex + 1);
+      if (trimmed[trimmed.length - 1] === selectedFile) return trimmed;
+      const next = [...trimmed, selectedFile].slice(-40);
+      setNavIndex(next.length - 1);
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedFile]);
+
   const pendingEdits = useRef<Record<string, string>>({});
   const editorSyncTimer = useRef<NodeJS.Timeout | null>(null);
   const isCopilotRegistered = useRef(false);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const monacoEditorRef = useRef<any>(null);
 
+  // Monaco editor typings are intentionally loose here (inline completions API).
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const handleEditorDidMount = (editor: any, monaco: any) => {
+    monacoEditorRef.current = editor;
     monaco.languages.typescript.typescriptDefaults.setCompilerOptions({
       ...monaco.languages.typescript.typescriptDefaults.getCompilerOptions(),
       jsx: monaco.languages.typescript.JsxEmit?.React || 2,
@@ -313,10 +389,11 @@ function HomeContent() {
     let debounceTimer: NodeJS.Timeout;
 
     monaco.languages.registerInlineCompletionsProvider('*', {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       provideInlineCompletions: async (model: any, position: any, context: any, token: any) => {
         if (context.triggerKind === 0 /* Invoke */ || context.triggerKind === 1 /* Automatic */) {
           
-          return new Promise<any>((resolve) => {
+          return new Promise<{ items: unknown[] }>((resolve) => {
             if (debounceTimer) clearTimeout(debounceTimer);
             
             debounceTimer = setTimeout(async () => {
@@ -365,7 +442,7 @@ function HomeContent() {
                 } else {
                   resolve({ items: [] });
                 }
-              } catch (err) {
+              } catch {
                 resolve({ items: [] });
               }
             }, 300);
@@ -397,8 +474,35 @@ function HomeContent() {
 
   const [previewKey, setPreviewKey] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [chatCollapsed, setChatCollapsed] = useState(false);
+  const [explorerOpen, setExplorerOpen] = useState(true);
+  const [chatFilesMenuOpen, setChatFilesMenuOpen] = useState(false);
+  const chatFilesMenuRef = useRef<HTMLDivElement>(null);
   const [framework, setFramework] = useState("nextjs");
   const [frameworkMenuOpen, setFrameworkMenuOpen] = useState(false);
+  const [stackMode, setStackMode] = useState<StackSelectionMode>("preset");
+  const [customStack, setCustomStack] = useState("");
+  const [agentMode, setAgentMode] = useState<AgentMode>("auto");
+  const [agentModeMenuOpen, setAgentModeMenuOpen] = useState(false);
+  const [pendingPlot, setPendingPlot] = useState<ArchitecturePlot | null>(null);
+  const [planCardExpanded, setPlanCardExpanded] = useState(true);
+  const [thinkingExpanded, setThinkingExpanded] = useState<Record<string, boolean>>({});
+  const [continueState, setContinueState] = useState<{
+    prompt: string;
+    agentMode: AgentMode;
+    mode?: "fix" | "debug";
+    reviewText?: string;
+    runtimeErrors?: string[];
+    seedPlot?: ArchitecturePlot | null;
+  } | null>(null);
+
+  const activeProfile: ProjectProfile = resolveProjectProfile({
+    mode: stackMode,
+    presetId: framework,
+    customStack,
+    prompt: inputPrompt,
+    files,
+  });
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
@@ -440,6 +544,9 @@ function HomeContent() {
 
   const [mismatchData, setMismatchData] = useState<{ target: string, prompt: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{ type: 'single' | 'all', id?: string } | null>(null);
+
+  const [isDebugOpen, setIsDebugOpen] = useState(false);
+  const [debugReviewText, setDebugReviewText] = useState("");
 
   const activeChat = history.find(h => h.id === currentChatId);
   const userEmail = user?.emailAddresses[0]?.emailAddress?.toLowerCase();
@@ -506,10 +613,21 @@ function HomeContent() {
 
                     return;
                   }
-                } catch (e) {
-                  console.warn("Failed to parse package.json for auto-fix", e);
+                } catch {
+                  console.warn("Failed to parse package.json for auto-fix");
                 }
               }
+            }
+
+            // Capture for Fix with AI (Phase 1)
+            const trimmed = errContent.trim().slice(-4000);
+            if (trimmed) {
+              setRuntimeErrors((prev) => {
+                if (prev.some((p) => p === trimmed || p.includes(trimmed.slice(0, 120)))) {
+                  return prev;
+                }
+                return [...prev.slice(-4), trimmed];
+              });
             }
 
             // 🚀 2. FALLBACK: If not an import error, or 15s have passed and it's still broken
@@ -517,7 +635,7 @@ function HomeContent() {
             await applyFsDiff(vmRef.current, { create: {}, destroy: ['.spark_error.log'] });
           }
         }
-      } catch (e) {
+      } catch {
         // Silently ignore SDK sync errors
       }
     }, 1500);
@@ -525,16 +643,68 @@ function HomeContent() {
     return () => clearInterval(interval);
   }, []);
 
+  // Preview iframe runtime errors (injected by sanitize layout script)
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      // Only accept errors from same-origin or WebContainer preview frames
+      const origin = String(event.origin || "");
+      const okOrigin =
+        origin === window.location.origin ||
+        /\.webcontainer-api\.io$/i.test(origin) ||
+        /\.webcontainer\.io$/i.test(origin) ||
+        origin === "null"; // sandboxed blob/srcdoc frames
+      if (!okOrigin) return;
+
+      const data = event.data;
+      if (!data || data.type !== "SPARK_RUNTIME_ERROR") return;
+      const msg = String(data.message || "Unknown runtime error").trim();
+      if (!msg || msg.length < 3) return;
+      setRuntimeErrors((prev) => {
+        if (prev.some((p) => p.includes(msg) || msg.includes(p.slice(0, 80)))) return prev;
+        return [...prev.slice(-4), msg.slice(0, 2000)];
+      });
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [wcError, setWcError] = useState<string | null>(null);
+  const [previewStatus, setPreviewStatus] = useState<
+    "idle" | "booting" | "installing" | "starting" | "ready" | "error"
+  >("idle");
   const [isTerminalOpen, setIsTerminalOpen] = useState(true);
   const [terminalHeight, setTerminalHeight] = useState(256);
+  const [terminalMaximized, setTerminalMaximized] = useState(false);
+  const [terminalMenuOpen, setTerminalMenuOpen] = useState(false);
+  const [shellMenuOpen, setShellMenuOpen] = useState(false);
+  const [newTermMenuOpen, setNewTermMenuOpen] = useState(false);
+  const [shellLabel, setShellLabel] = useState("node");
+  const [panelTab, setPanelTab] = useState<
+    "problems" | "output" | "debug" | "terminal" | "ports"
+  >("terminal");
+  const [outputLogs, setOutputLogs] = useState<string[]>([]);
   const terminalRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const terminalContainerRef = useRef<HTMLDivElement>(null);
   const terminalInputRef = useRef<{ dispose: () => void } | null>(null);
+  const shellProcessRef = useRef<{ kill: () => void } | null>(null);
+  const shellWriterRef = useRef<WritableStreamDefaultWriter<string> | null>(null);
+  const devProcessRef = useRef<{ kill: () => void } | null>(null);
+  const bootGenerationRef = useRef(0);
+  const previewRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
+  previewUrlRef.current = previewUrl;
+  const installedPkgHashRef = useRef<string | null>(null);
+
+  const pushOutputLog = (line: string) => {
+    const stamp = new Date().toLocaleTimeString();
+    setOutputLogs((prev) => [...prev.slice(-200), `[${stamp}] ${line}`]);
+  };
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const vmRef = useRef<WebContainer | null>(null);
+  const serverReadyBoundRef = useRef(false);
   const filesRef = useRef<ProjectFiles | null>(null);
   filesRef.current = files;
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -578,6 +748,10 @@ function HomeContent() {
             if (current) {
               setMessages(current.messages);
               setFramework(current.framework);
+              if (current.stackMode === "auto" || current.stackMode === "preset" || current.stackMode === "custom") {
+                setStackMode(current.stackMode);
+              }
+              if (typeof current.customStack === "string") setCustomStack(current.customStack);
               const prevFilesStr = JSON.stringify(filesRef.current || {});
               const newFilesStr = JSON.stringify(current.files || {});
 
@@ -606,6 +780,10 @@ function HomeContent() {
           if (current) {
             setMessages(current.messages);
             setFramework(current.framework);
+            if (current.stackMode === "auto" || current.stackMode === "preset" || current.stackMode === "custom") {
+              setStackMode(current.stackMode);
+            }
+            if (typeof current.customStack === "string") setCustomStack(current.customStack);
 
             // Only reboot the container if the code files ACTUALLY changed
             const prevFilesStr = JSON.stringify(filesRef.current || {});
@@ -634,6 +812,43 @@ function HomeContent() {
     fetchHistory();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
+
+  useEffect(() => {
+    if (!chatFilesMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (chatFilesMenuRef.current && !chatFilesMenuRef.current.contains(target)) {
+        setChatFilesMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [chatFilesMenuOpen]);
+
+  useEffect(() => {
+    if (!files) return;
+    const onKey = (e: KeyboardEvent) => {
+      const meta = e.ctrlKey || e.metaKey;
+      if (meta && e.shiftKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setCommandPaletteOpen(true);
+        return;
+      }
+      if (meta && e.shiftKey && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        setExplorerOpen(true);
+        setActiveView("code");
+        return;
+      }
+      if (meta && e.key === "`") {
+        e.preventDefault();
+        setIsTerminalOpen((v) => !v);
+        setPanelTab("terminal");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [files]);
 
   useEffect(() => {
     if (!currentChatId || !userId) return;
@@ -810,6 +1025,24 @@ function HomeContent() {
 
   // 🚀 THE ULTIMATE PAYLOAD SANITIZER: This guarantees StackBlitz never 400 crashes again.
   const mountStackBlitz = async (projectFiles: ProjectFiles) => {
+    const profile = resolveProjectProfile({
+      mode: stackMode,
+      presetId: framework,
+      customStack,
+      files: projectFiles,
+    });
+
+    if (!profile.webcontainer || profile.previewKind !== "webcontainer") {
+      setPreviewUrl(null);
+      if (terminalRef.current) {
+        terminalRef.current.writeln("\r\n\x1b[36m[Spark]\x1b[0m Non-browser stack detected.");
+        formatRunGuidance(profile)
+          .split("\n")
+          .forEach((line) => terminalRef.current?.writeln(line));
+      }
+      return;
+    }
+
     const cleanFiles: Record<string, string> = {};
 
     Object.entries(projectFiles).forEach(([path, content]) => {
@@ -840,213 +1073,375 @@ function HomeContent() {
       }
     }
 
+    const bootFw = bootFrameworkId(profile);
     const basePkg = {
       name: "spark-project", // Forced to perfectly valid NPM name
       version: "1.0.0",
-      type: framework === "nextjs" ? "commonjs" : "module",
+      type: bootFw === "nextjs" ? "commonjs" : "module",
       scripts: {} as Record<string, string>,
       dependencies: { ...aiDependencies } as Record<string, string>,
       devDependencies: {} as Record<string, string>
     };
 
-    if (framework === "nextjs") {
-      basePkg.scripts = { dev: "next dev", build: "next build", start: "next start" };
-      basePkg.dependencies = { ...basePkg.dependencies, "next": "14.2.15", "react": "18.2.0", "react-dom": "18.2.0", "lucide-react": "0.454.0", "clsx": "2.1.1", "tailwind-merge": "2.5.4" };
-      basePkg.devDependencies = { "tailwindcss": "3.4.4", "postcss": "8.4.38", "autoprefixer": "10.4.19", "typescript": "5.6.3", "@types/node": "20.16.11", "@types/react": "18.2.79" };
-    } else if (framework === "react-vite") {
-      basePkg.scripts = { dev: "vite", build: "vite build", preview: "vite preview" };
-      basePkg.dependencies = { ...basePkg.dependencies, "react": "18.2.0", "react-dom": "18.2.0", "lucide-react": "0.454.0" };
-      basePkg.devDependencies = { "vite": "5.4.8", "@vitejs/plugin-react": "4.3.2", "tailwindcss": "3.4.4", "postcss": "8.4.38", "autoprefixer": "10.4.19" };
-    } else if (framework === "vue-vite") {
-      basePkg.scripts = { dev: "vite", build: "vite build", preview: "vite preview" };
-      basePkg.dependencies = { ...basePkg.dependencies, "vue": "3.5.11", "lucide-vue-next": "0.454.0" };
-      basePkg.devDependencies = { "vite": "5.4.8", "@vitejs/plugin-vue": "5.1.4", "tailwindcss": "3.4.4", "postcss": "8.4.38", "autoprefixer": "10.4.19" };
-    } else if (framework === "angular") {
-      basePkg.scripts = { dev: "ng serve", start: "ng serve", build: "ng build" };
-      basePkg.dependencies = { ...basePkg.dependencies, "@angular/core": "^17.0.0", "@angular/common": "^17.0.0", "rxjs": "~7.8.0", "zone.js": "~2.0.0" };
-      basePkg.devDependencies = { "@angular/cli": "^17.0.0", "typescript": "~5.2.2" };
+    // Native / Node-only packages cannot run inside WebContainer — strip them so
+    // npm install + next/vite actually start instead of hanging or crashing.
+    const WC_BLOCKED_DEPS = new Set([
+      "mongodb", "mongoose", "pg", "mysql", "mysql2", "better-sqlite3", "sqlite3",
+      "sharp", "bcrypt", "bcryptjs", "argon2", "canvas", "puppeteer", "playwright",
+      "electron", "prisma", "@prisma/client", "ioredis", "redis", "aws-sdk",
+      "@aws-sdk/client-s3", "ffmpeg-static", "node-gyp", "cpu-features",
+    ]);
+    const filterWcDeps = (deps: Record<string, string>) => {
+      const out: Record<string, string> = {};
+      for (const [name, ver] of Object.entries(deps)) {
+        const base = name.startsWith("@") ? name : name.split("/")[0];
+        if (WC_BLOCKED_DEPS.has(name) || WC_BLOCKED_DEPS.has(base)) continue;
+        out[name] = ver;
+      }
+      return out;
+    };
+    aiDependencies = filterWcDeps(aiDependencies);
+
+    // Pull common imports into dependencies when the AI forgot package.json entries.
+    const importHints: Record<string, string> = {
+      "framer-motion": "11.11.9",
+      "lucide-react": "0.454.0",
+      "clsx": "2.1.1",
+      "tailwind-merge": "2.5.4",
+      "zustand": "5.0.0",
+      "date-fns": "4.1.0",
+      "zod": "3.23.8",
+    };
+    const allSource = Object.values(cleanFiles).join("\n");
+    for (const [pkg, ver] of Object.entries(importHints)) {
+      if (allSource.includes(`from "${pkg}"`) || allSource.includes(`from '${pkg}'`)) {
+        if (!aiDependencies[pkg]) aiDependencies[pkg] = ver;
+      }
     }
 
-    // 🚀 THE TERMINAL BLINDNESS FIX: Aggressive Dev Wrapper
-    if (basePkg.scripts && basePkg.scripts.dev) {
-      basePkg.scripts["actual-dev"] = basePkg.scripts.dev;
-      basePkg.scripts.dev = "node .spark_wrapper.js";
+    if (bootFw === "nextjs") {
+      // Bind 0.0.0.0 so WebContainer can detect the server and emit server-ready.
+      basePkg.scripts = {
+        dev: "next dev --hostname 0.0.0.0 --port 3000",
+        build: "next build",
+        start: "next start --hostname 0.0.0.0 --port 3000",
+      };
+      basePkg.dependencies = filterWcDeps({
+        ...aiDependencies,
+        next: "14.2.15",
+        react: "18.2.0",
+        "react-dom": "18.2.0",
+        "lucide-react": aiDependencies["lucide-react"] || "0.454.0",
+        clsx: aiDependencies.clsx || "2.1.1",
+        "tailwind-merge": aiDependencies["tailwind-merge"] || "2.5.4",
+      });
+      basePkg.devDependencies = {
+        tailwindcss: "3.4.4",
+        postcss: "8.4.38",
+        autoprefixer: "10.4.19",
+        typescript: "5.6.3",
+        "@types/node": "20.16.11",
+        "@types/react": "18.2.79",
+        "@types/react-dom": "18.2.25",
+      };
+      // Native SWC addons are disabled in WebContainer — force Babel transform.
+      cleanFiles[".babelrc"] = JSON.stringify({ presets: ["next/babel"] }, null, 2);
+      if (!cleanFiles["next-env.d.ts"]) {
+        cleanFiles["next-env.d.ts"] =
+          `/// <reference types="next" />\n/// <reference types="next/image-types/global" />\n`;
+      }
+      if (!cleanFiles["next.config.js"] && !cleanFiles["next.config.mjs"]) {
+        cleanFiles["next.config.js"] =
+          `/** @type {import('next').NextConfig} */\nconst nextConfig = { swcMinify: false, eslint: { ignoreDuringBuilds: true }, typescript: { ignoreBuildErrors: true }, images: { remotePatterns: [{ protocol: 'https', hostname: '**' }, { protocol: 'http', hostname: '**' }] } };\nmodule.exports = nextConfig;`;
+      }
+    } else if (bootFw === "react-vite") {
+      basePkg.scripts = { dev: "vite --host 0.0.0.0 --port 5173", build: "vite build", preview: "vite preview --host 0.0.0.0" };
+      basePkg.dependencies = filterWcDeps({ ...aiDependencies, react: "18.2.0", "react-dom": "18.2.0", "lucide-react": "0.454.0" });
+      basePkg.devDependencies = { vite: "5.4.8", "@vitejs/plugin-react": "4.3.2", tailwindcss: "3.4.4", postcss: "8.4.38", autoprefixer: "10.4.19" };
+    } else if (bootFw === "vue-vite") {
+      basePkg.scripts = { dev: "vite --host 0.0.0.0 --port 5173", build: "vite build", preview: "vite preview --host 0.0.0.0" };
+      basePkg.dependencies = filterWcDeps({ ...aiDependencies, vue: "3.5.11", "lucide-vue-next": "0.454.0" });
+      basePkg.devDependencies = { vite: "5.4.8", "@vitejs/plugin-vue": "5.1.4", tailwindcss: "3.4.4", postcss: "8.4.38", autoprefixer: "10.4.19" };
+    } else if (bootFw === "angular") {
+      basePkg.scripts = { dev: "ng serve --host 0.0.0.0 --port 4200", start: "ng serve --host 0.0.0.0 --port 4200", build: "ng build" };
+      basePkg.dependencies = filterWcDeps({ ...aiDependencies, "@angular/core": "^17.0.0", "@angular/common": "^17.0.0", rxjs: "~7.8.0", "zone.js": "~2.0.0" });
+      basePkg.devDependencies = { "@angular/cli": "^17.0.0", typescript: "~5.2.2" };
+    } else if (bootFw === "vanilla-vite") {
+      basePkg.scripts = { dev: "vite --host 0.0.0.0 --port 5173", build: "vite build", preview: "vite preview --host 0.0.0.0" };
+      basePkg.dependencies = filterWcDeps({ ...aiDependencies });
+      basePkg.devDependencies = { vite: "5.4.8", tailwindcss: "3.4.4", postcss: "8.4.38", autoprefixer: "10.4.19" };
     }
 
     cleanFiles["package.json"] = JSON.stringify(basePkg, null, 2);
 
-    cleanFiles[".spark_wrapper.js"] = `
-const { spawn } = require('child_process');
-const fs = require('fs');
+    const writeTerm = (chunk: string) => {
+      terminalRef.current?.write(chunk);
+    };
+    const writeTermLine = (line: string) => {
+      terminalRef.current?.writeln(line);
+    };
 
-const child = spawn('npm', ['run', 'actual-dev'], { 
-  stdio: ['ignore', 'pipe', 'pipe'],
-  env: { ...process.env, FORCE_COLOR: '1' } 
-});
+    const bootId = ++bootGenerationRef.current;
+    const isStale = () => bootId !== bootGenerationRef.current;
 
-let errorLog = '';
-
-const stripAnsi = (str) => str.replace(/\\x1B\\[\\d+m/g, '').replace(/\\x1b\\[[0-9;]*m/g, '');
-
-const checkError = () => {
-  const cleanLog = stripAnsi(errorLog);
-  if (cleanLog.includes('Failed to compile') || cleanLog.includes('Build Error') || cleanLog.includes('Syntax error') || cleanLog.includes('Module not found') || cleanLog.includes('Cannot find')) {
-     fs.writeFileSync('.spark_error.log', cleanLog);
-  }
-};
-
-child.stdout.on('data', data => {
-  process.stdout.write(data);
-  const strData = data.toString();
-  errorLog += strData;
-  if (errorLog.length > 10000) errorLog = errorLog.slice(-10000);
-  checkError();
-});
-
-child.stderr.on('data', data => {
-  process.stderr.write(data);
-  const strData = data.toString();
-  errorLog += strData;
-  if (errorLog.length > 10000) errorLog = errorLog.slice(-10000);
-  checkError();
-});
-`;
-
-    try {
-      if (!vmRef.current) {
-        vmRef.current = await WebContainer.boot();
+    const clearPreviewRetry = () => {
+      if (previewRetryTimerRef.current) {
+        clearTimeout(previewRetryTimerRef.current);
+        previewRetryTimerRef.current = null;
       }
-      const vm = vmRef.current;
-      
-      const fileSystemTree = convertToFileSystemTree(cleanFiles);
-      await vm.mount(fileSystemTree);
+    };
 
-      vm.on('server-ready', (port, url) => {
-        setPreviewUrl(url);
-      });
+    const markPreviewReady = (port: number, url: string) => {
+      if (isStale()) return;
+      clearPreviewRetry();
+      setPreviewUrl(url);
+      setWcError(null);
+      setPreviewStatus("ready");
+      pushOutputLog(`Dev server ready on port ${port} → ${url}`);
+      writeTermLine(`\r\n\x1b[32m[Spark]\x1b[0m Preview ready → ${url}`);
+      // Interactive shell after preview is up (avoids fighting the boot process).
+      void startInteractiveShell({ bootDev: false, clear: false });
+    };
 
-      if (terminalRef.current) {
-        terminalRef.current.clear();
-        terminalRef.current.writeln('\x1b[38;2;59;130;246m[Spark AI]\x1b[0m Booting WebContainer environment...');
+    const startDevServer = async (vm: WebContainer, attempt: number) => {
+      if (isStale()) return;
+      if (attempt > 3) {
+        const msg =
+          "Dev server failed to become ready. Check Terminal for compile/SWC errors, then click Restart.";
+        setWcError(msg);
+        setPreviewStatus("error");
+        pushOutputLog(msg);
+        writeTermLine(`\r\n\x1b[31m[Spark]\x1b[0m ${msg}`);
+        return;
       }
 
-      if (terminalInputRef.current) {
-        terminalInputRef.current.dispose();
-        terminalInputRef.current = null;
+      setPreviewStatus("starting");
+      writeTermLine(`\r\n\x1b[36m[Spark]\x1b[0m npm run dev${attempt > 1 ? ` (retry ${attempt})` : ""}…`);
+      pushOutputLog(attempt > 1 ? `Retrying npm run dev (attempt ${attempt})` : "Running: npm run dev");
+
+      try {
+        devProcessRef.current?.kill();
+      } catch {
+        /* ignore */
       }
 
-      const jshProcess = await vm.spawn('jsh', {
-        terminal: {
-          cols: terminalRef.current?.cols || 80,
-          rows: terminalRef.current?.rows || 24,
+      const dev = await vm.spawn("npm", ["run", "dev"], {
+        env: {
+          NEXT_TELEMETRY_DISABLED: "1",
+          FORCE_COLOR: "0",
         },
       });
+      devProcessRef.current = dev;
+      void dev.output.pipeTo(
+        new WritableStream({
+          write(data) {
+            writeTerm(data);
+          },
+        })
+      );
+      void dev.exit.then((code) => {
+        if (isStale() || previewUrlRef.current) return;
+        if (code !== 0) {
+          writeTermLine(`\r\n\x1b[33m[Spark]\x1b[0m Dev server exited (code ${code}). Retrying…`);
+          pushOutputLog(`Dev server exited (${code}); retrying`);
+          clearPreviewRetry();
+          previewRetryTimerRef.current = setTimeout(() => {
+            void startDevServer(vm, attempt + 1);
+          }, 1500);
+        }
+      });
+    };
 
-      if (terminalRef.current) {
-        jshProcess.output.pipeTo(
+    try {
+      setWcError(null);
+      setPreviewUrl(null);
+      setPreviewStatus("booting");
+      setIsTerminalOpen(true);
+      setPanelTab("terminal");
+      clearPreviewRetry();
+
+      try {
+        devProcessRef.current?.kill();
+      } catch {
+        /* ignore */
+      }
+      devProcessRef.current = null;
+
+      if (!vmRef.current) {
+        writeTermLine("\x1b[38;2;59;130;246m[Spark AI]\x1b[0m Booting WebContainer…");
+        pushOutputLog("Booting WebContainer…");
+        vmRef.current = await WebContainer.boot();
+        serverReadyBoundRef.current = false;
+        installedPkgHashRef.current = null;
+      }
+      if (isStale()) return;
+      const vm = vmRef.current;
+
+      const fileSystemTree = convertToFileSystemTree(cleanFiles);
+      await vm.mount(fileSystemTree);
+      if (isStale()) return;
+
+      if (!serverReadyBoundRef.current) {
+        serverReadyBoundRef.current = true;
+        vm.on("server-ready", (port, url) => {
+          markPreviewReady(port, url);
+        });
+        vm.on("port", (port, type, url) => {
+          if (type === "open" && url) markPreviewReady(port, url);
+        });
+      }
+
+      // Install + start via spawn (independent of xterm/jsh readiness).
+      const pkgHash = cleanFiles["package.json"] || "";
+      const needsInstall = installedPkgHashRef.current !== pkgHash;
+      if (needsInstall) {
+        setPreviewStatus("installing");
+        writeTermLine("\x1b[36m[Spark]\x1b[0m npm install --no-audit --no-fund…");
+        pushOutputLog("Running: npm install");
+
+        const install = await vm.spawn("npm", ["install", "--no-audit", "--no-fund"]);
+        install.output.pipeTo(
           new WritableStream({
             write(data) {
-              terminalRef.current?.write(data);
+              writeTerm(data);
             },
           })
         );
-
-        const jshWriter = jshProcess.input.getWriter();
-        
-        terminalInputRef.current = terminalRef.current.onData((data) => {
-          jshWriter.write(data);
-        });
-
-        terminalRef.current.writeln('\x1b[38;2;34;197;94m[Spark AI]\x1b[0m Interactive shell connected. Booting server...');
-        jshWriter.write('npm install && npm run dev\r');
+        const installCode = await install.exit;
+        if (isStale()) return;
+        if (installCode !== 0) {
+          const msg = `npm install failed (exit ${installCode}). Check the terminal, then Restart.`;
+          setWcError(msg);
+          setPreviewStatus("error");
+          pushOutputLog(msg);
+          writeTermLine(`\r\n\x1b[31m[Spark]\x1b[0m ${msg}`);
+          return;
+        }
+        installedPkgHashRef.current = pkgHash;
+      } else {
+        writeTermLine("\x1b[36m[Spark]\x1b[0m Dependencies unchanged — skipping npm install.");
+        pushOutputLog("Skipping npm install (package.json unchanged)");
       }
 
+      await startDevServer(vm, 1);
     } catch (sdkError) {
-      console.warn("StackBlitz VM Connection Timeout/Warning. The preview might need a moment to reconnect:", sdkError);
+      if (isStale()) return;
+      const msg =
+        sdkError instanceof Error
+          ? sdkError.message
+          : "WebContainer failed to boot. Check COOP/COEP headers and try Restart.";
+      console.warn("WebContainer boot failed:", sdkError);
+      setWcError(msg);
+      setPreviewUrl(null);
+      setPreviewStatus("error");
+      pushOutputLog(`WebContainer error: ${msg}`);
+      writeTermLine(`\r\n\x1b[31m[Spark]\x1b[0m ${msg}`);
+      setIsTerminalOpen(true);
+      setPanelTab("terminal");
     }
   };
 
-  const sanitizeAndPrepareFiles = (data: ProjectFiles, currentFramework: string, isUpdate: boolean = false) => {
-    Object.keys(data).forEach(key => {
-      if (typeof data[key] === 'string') {
-        data[key] = data[key].replace(/^```[a-z]*\n?/i, '').replace(/\n?```$/i, '').trim();
-      }
-    });
+  const killInteractiveShell = () => {
+    try {
+      shellProcessRef.current?.kill();
+    } catch {
+      /* ignore */
+    }
+    shellProcessRef.current = null;
+    try {
+      shellWriterRef.current?.releaseLock();
+    } catch {
+      /* ignore */
+    }
+    shellWriterRef.current = null;
+    if (terminalInputRef.current) {
+      terminalInputRef.current.dispose();
+      terminalInputRef.current = null;
+    }
+  };
 
-    if (!isUpdate) {
-      const killList = [
-        "tsconfig.json", "/tsconfig.json", "tsconfig.app.json", "/tsconfig.app.json",
-        "tailwind.config.js", "/tailwind.config.js", "tailwind.config.ts", "/tailwind.config.ts",
-        "postcss.config.js", "/postcss.config.js", "postcss.config.mjs", "/postcss.config.mjs",
-        "next.config.js", "/next.config.js", "next.config.mjs", "/next.config.mjs", "next.config.ts", "/next.config.ts",
-        ".babelrc", "/.babelrc", "angular.json", "/angular.json",
-        "vite.config.js", "/vite.config.js", "vite.config.ts", "/vite.config.ts"
-      ];
-      killList.forEach(k => delete data[k]);
-
-      data["/postcss.config.js"] = currentFramework === "nextjs"
-        ? `module.exports = { plugins: { tailwindcss: {}, autoprefixer: {} } };`
-        : `export default { plugins: { tailwindcss: {}, autoprefixer: {} } };`;
-
-      data["/tailwind.config.js"] = currentFramework === "nextjs"
-        ? `/** @type {import('tailwindcss').Config} */\nmodule.exports = { content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx,vue,html}", "./app/**/*.{js,ts,jsx,tsx}", "./components/**/*.{js,ts,jsx,tsx}"], theme: { extend: {} }, plugins: [] };`
-        : `/** @type {import('tailwindcss').Config} */\nexport default { content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx,vue,html}", "./app/**/*.{js,ts,jsx,tsx}", "./components/**/*.{js,ts,jsx,tsx}"], theme: { extend: {} }, plugins: [] };`;
-
-      if (currentFramework === "nextjs") {
-        data["/tsconfig.json"] = JSON.stringify({ compilerOptions: { target: "es5", lib: ["dom", "dom.iterable", "esnext"], allowJs: true, skipLibCheck: true, strict: false, forceConsistentCasingInFileNames: true, noEmit: true, esModuleInterop: true, module: "esnext", moduleResolution: "node", resolveJsonModule: true, isolatedModules: true, jsx: "preserve", incremental: true, plugins: [{ name: "next" }], paths: { "@/*": ["./*"] } }, include: ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"], exclude: ["node_modules"] }, null, 2);
-
-        data["/next.config.js"] = `/** @type {import('next').NextConfig} */\nconst nextConfig = { swcMinify: false, eslint: { ignoreDuringBuilds: true }, typescript: { ignoreBuildErrors: true }, images: { remotePatterns: [{ protocol: 'https', hostname: '**' }, { protocol: 'http', hostname: '**' }] } };\nmodule.exports = nextConfig;`;
-
-        data["/app/layout.tsx"] = `import "./globals.css";\n\nexport default function RootLayout({ children }: { children: React.ReactNode }) {\n  return (\n    <html lang="en" suppressHydrationWarning>\n      <head>\n        <script dangerouslySetInnerHTML={{ __html: "window.addEventListener('error', function(e) { window.parent.postMessage({type: 'SPARK_RUNTIME_ERROR', message: e.message}, '*'); }); window.addEventListener('unhandledrejection', function(e) { window.parent.postMessage({type: 'SPARK_RUNTIME_ERROR', message: e.reason ? e.reason.message || e.reason : 'Unknown Promise Rejection'}, '*'); }); const originalConsoleError = console.error; console.error = function(...args) { let msg = args[0] instanceof Error ? args[0].message : (typeof args[0] === 'string' ? args[0] : String(args[0])); if (msg && !msg.includes('Warning:')) { window.parent.postMessage({type: 'SPARK_RUNTIME_ERROR', message: msg}, '*'); } originalConsoleError.apply(console, args); };" }} />\n      </head>\n      <body suppressHydrationWarning className="antialiased min-h-screen">\n        {children}\n      </body>\n    </html>\n  );\n}`;
-
-        // Only inject default globals.css if the AI didn't provide one
-        if (!data["/app/globals.css"] && !data["app/globals.css"]) {
-          data["/app/globals.css"] = `@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\n/* Forcefully hide Dev Overlays */\nnextjs-portal, vite-error-overlay { display: none !important; }`;
-        }
-      }
-    } else {
-      if (currentFramework === "nextjs") {
-        Object.keys(data).forEach(k => {
-          if (k.match(/next\.config\.(ts)$/)) delete data[k];
-        });
-      }
+  const startInteractiveShell = async (options?: {
+    bootDev?: boolean;
+    clear?: boolean;
+  }) => {
+    const vm = vmRef.current;
+    const term = terminalRef.current;
+    if (!vm || !term) {
+      term?.writeln("\r\n\x1b[33m[Spark]\x1b[0m No WebContainer yet. Generate or load a project first.");
+      return;
     }
 
-    if (currentFramework === "nextjs") {
-      const layoutKeys = ["/app/layout.tsx", "/app/layout.jsx", "app/layout.tsx"];
-      layoutKeys.forEach(key => {
-        if (data[key]) {
-          if (!/<html[^>]*suppressHydrationWarning/i.test(data[key])) data[key] = data[key].replace(/<html/i, '<html suppressHydrationWarning');
-          if (!/<body[^>]*suppressHydrationWarning/i.test(data[key])) data[key] = data[key].replace(/<body/i, '<body suppressHydrationWarning');
-          data[key] = data[key].replace(/>\s+<head/gi, '><head').replace(/<\/head>\s+<body/gi, '</head><body').replace(/<html([^>]*)>\s+<body/gi, '<html$1><body').replace(/>\s+<\/html>/gi, '></html>');
-        }
-      });
-
-      Object.keys(data).forEach(key => {
-        if (key.endsWith('.tsx') || key.endsWith('.jsx')) {
-          let content = data[key];
-          const needsClient = content.includes('useState') || content.includes('useEffect') || content.includes('useRef') || content.includes('onClick');
-          if (needsClient && !content.includes('use client')) content = '"use client";\n' + content;
-          data[key] = content;
-        }
-      });
+    killInteractiveShell();
+    if (options?.clear !== false) {
+      term.clear();
     }
+    term.writeln("\x1b[36m[Spark]\x1b[0m Starting interactive shell…");
+    setShellLabel("node");
+    setIsTerminalOpen(true);
+    setPanelTab("terminal");
+    pushOutputLog("Starting interactive shell (node / jsh)…");
 
-    const cssKeys = ["/app/globals.css", "app/globals.css", "/src/index.css", "src/index.css", "/style.css", "style.css", "/src/styles.css", "src/styles.css"];
-    cssKeys.forEach(key => {
-      if (data[key] && !data[key].includes("nextjs-portal")) {
-        data[key] += `\n\n/* Forcefully hide Dev Overlays */\nnextjs-portal, vite-error-overlay { display: none !important; }\n`;
+    try {
+      const jshProcess = await vm.spawn("jsh", {
+        terminal: {
+          cols: term.cols || 80,
+          rows: term.rows || 24,
+        },
+      });
+      shellProcessRef.current = jshProcess;
+
+      jshProcess.output.pipeTo(
+        new WritableStream({
+          write(data) {
+            terminalRef.current?.write(data);
+          },
+        })
+      );
+
+      const jshWriter = jshProcess.input.getWriter();
+      shellWriterRef.current = jshWriter;
+      terminalInputRef.current = term.onData((data) => {
+        jshWriter.write(data);
+      });
+
+      term.writeln("\x1b[32m[Spark]\x1b[0m Shell connected.");
+      pushOutputLog("Shell connected.");
+      if (options?.bootDev) {
+        pushOutputLog("Running: npm install && npm run dev");
+        jshWriter.write("npm install && npm run dev\r");
       }
-    });
 
-    const errorInjectionScript = `<script>window.addEventListener('error', function(e) { window.parent.postMessage({type: 'SPARK_RUNTIME_ERROR', message: e.message}, '*'); }); window.addEventListener('unhandledrejection', function(e) { window.parent.postMessage({type: 'SPARK_RUNTIME_ERROR', message: e.reason ? e.reason.message || e.reason : 'Unknown Promise Rejection'}, '*'); }); const originalConsoleError = console.error; console.error = function(...args) { let msg = args[0] instanceof Error ? args[0].message : (typeof args[0] === 'string' ? args[0] : String(args[0])); if (msg && !msg.includes('Warning:')) { window.parent.postMessage({type: 'SPARK_RUNTIME_ERROR', message: msg}, '*'); } originalConsoleError.apply(console, args); };</script>`;
-    Object.keys(data).forEach(key => {
-      if (key.endsWith('.html') && data[key].includes('</head>')) {
-        data[key] = data[key].replace('</head>', `${errorInjectionScript}\n</head>`);
-      }
-    });
+      setTimeout(() => fitAddonRef.current?.fit(), 50);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to start shell.";
+      console.warn("Failed to start shell:", err);
+      term.writeln(`\r\n\x1b[31m[Spark]\x1b[0m ${msg}`);
+      pushOutputLog(`Shell error: ${msg}`);
+      setWcError(msg);
+    }
+  };
 
-    return data;
+  const handleNewTerminal = () => {
+    void startInteractiveShell({ bootDev: false, clear: true });
+  };
+
+  const handleKillTerminal = () => {
+    killInteractiveShell();
+    terminalRef.current?.writeln("\r\n\x1b[33m[Spark]\x1b[0m Terminal session killed.");
+    pushOutputLog("Terminal session killed.");
+  };
+
+  const handleClearTerminal = () => {
+    terminalRef.current?.clear();
+    setTerminalMenuOpen(false);
+  };
+
+  const handleSplitTerminal = () => {
+    // Single xterm host: open a fresh session (practical split equivalent for WC)
+    void startInteractiveShell({ bootDev: false, clear: false });
+    terminalRef.current?.writeln(
+      "\r\n\x1b[36m──────── split session ────────\x1b[0m\r\n"
+    );
   };
 
   const handleEnhance = async () => {
@@ -1287,33 +1682,27 @@ child.stderr.on('data', data => {
           }
         }
         finalFiles = unnestedFiles;
-      } else if (!packageJsonPath) {
-        throw new Error("No package.json found. Make sure this is a valid Node.js project.");
       }
 
-      if (finalFiles["/package.json"]) {
+      const detected = detectProfileFromFiles(finalFiles);
+      detectedFramework = bootFrameworkId(detected) || detected.id || "nextjs";
+      if (detected.webcontainer) {
+        setStackMode("preset");
+      } else {
+        setStackMode("custom");
+        setCustomStack(detected.label || detected.stack);
+      }
+
+      if (finalFiles["/package.json"] && detected.id === "nextjs") {
         try {
           const pkg = JSON.parse(finalFiles["/package.json"]);
-          const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
-          if (deps["next"]) detectedFramework = "nextjs";
-          else if (deps["@angular/core"]) detectedFramework = "angular";
-          else if (deps["vue"]) detectedFramework = "vue-vite";
-          else if (deps["react"] && deps["vite"]) detectedFramework = "react-vite";
-          else if (deps["vite"]) detectedFramework = "vanilla-vite";
-
-          if (detectedFramework === "nextjs") {
-            if (pkg.scripts && typeof pkg.scripts.dev === 'string') pkg.scripts.dev = "next dev";
-            if (pkg.dependencies && pkg.dependencies["next"]) {
-              pkg.dependencies["next"] = "14.2.15";
-            }
-            if (pkg.devDependencies && pkg.devDependencies["next"]) {
-              pkg.devDependencies["next"] = "14.2.15";
-            }
-            if (finalFiles["/next.config.ts"]) {
-              delete finalFiles["/next.config.ts"];
-            }
-            finalFiles["/next.config.js"] = `/** @type {import('next').NextConfig} */\nconst nextConfig = { swcMinify: false, eslint: { ignoreDuringBuilds: true }, typescript: { ignoreBuildErrors: true }, images: { remotePatterns: [{ protocol: 'https', hostname: '**' }, { protocol: 'http', hostname: '**' }] } };\nmodule.exports = nextConfig;`;
+          if (pkg.scripts && typeof pkg.scripts.dev === "string") {
+            pkg.scripts.dev = "next dev -H 0.0.0.0 -p 3000";
           }
+          if (pkg.dependencies?.next) pkg.dependencies.next = "14.2.15";
+          if (pkg.devDependencies?.next) pkg.devDependencies.next = "14.2.15";
+          if (finalFiles["/next.config.ts"]) delete finalFiles["/next.config.ts"];
+          finalFiles["/next.config.js"] = `/** @type {import('next').NextConfig} */\nconst nextConfig = { swcMinify: false, eslint: { ignoreDuringBuilds: true }, typescript: { ignoreBuildErrors: true }, images: { remotePatterns: [{ protocol: 'https', hostname: '**' }, { protocol: 'http', hostname: '**' }] } };\nmodule.exports = nextConfig;`;
           finalFiles["/package.json"] = JSON.stringify(pkg, null, 2);
         } catch {
           // Ignored
@@ -1329,11 +1718,14 @@ child.stderr.on('data', data => {
       ];
       setMessages(initialMessages);
 
+      const importStackMode: StackSelectionMode = detected.webcontainer ? "preset" : "custom";
       const newChat: ChatSession = {
         id: generateUniqueId(),
         title: `Import: ${file.name}`,
         messages: initialMessages,
         framework: detectedFramework,
+        stackMode: importStackMode,
+        customStack: importStackMode === "custom" ? (detected.label || detected.stack) : undefined,
         files: finalFiles,
         isPinned: false,
         isDeleted: false,
@@ -1401,6 +1793,32 @@ child.stderr.on('data', data => {
     }
   };
 
+  const handleContinueGeneration = () => {
+    if (!continueState) return;
+    const draft = continueState;
+    setContinueState(null);
+    const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
+    const partial =
+      (lastAssistant?.content || "")
+        .replace(/\*\[Run (?:stopped|interrupted)[^\]]*\]\*/g, "")
+        .replace(/\s*▍\s*$/, "")
+        .trim()
+        .slice(-3500);
+    handleGenerate({
+      skipWarning: true,
+      agentMode: draft.agentMode,
+      mode: draft.mode,
+      reviewText: draft.reviewText,
+      runtimeErrors: draft.runtimeErrors,
+      seedPlot: draft.seedPlot,
+      overridePrompt: `${draft.prompt}\n\nContinue from where you stopped. Prefer the smallest next steps; do not rebuild unrelated work.${
+        partial
+          ? `\n\nPARTIAL OUTPUT SO FAR (resume; do not repeat completed work):\n${partial}`
+          : ""
+      }`,
+    });
+  };
+
   const handleEditSubmit = (index: number) => {
     if (!editMsgContent.trim()) return;
 
@@ -1413,10 +1831,97 @@ child.stderr.on('data', data => {
     handleGenerate({ overrideMessages: historyToKeep, overridePrompt: promptToSubmit });
   };
 
-  const handleGenerate = async (options: { skipWarning?: boolean, forceCreate?: boolean, overrideMessages?: Message[], overridePrompt?: string, overrideFramework?: string } = {}) => {
-    const promptToUse = options.overridePrompt !== undefined ? options.overridePrompt : inputPrompt;
+  const handleGenerate = async (options: {
+    skipWarning?: boolean;
+    forceCreate?: boolean;
+    overrideMessages?: Message[];
+    overridePrompt?: string;
+    overrideFramework?: string;
+    mode?: "fix" | "create" | "update" | "debug";
+    agentMode?: AgentMode;
+    seedPlot?: ArchitecturePlot | null;
+    runtimeErrors?: string[];
+    reviewText?: string;
+    findings?: { file?: string; line?: number; message: string; severity?: string }[];
+  } = {}) => {
+    const activeAgentMode: AgentMode = options.agentMode || agentMode;
+    let isFixMode = options.mode === "fix";
+    let isDebugMode = options.mode === "debug" || activeAgentMode === "debug";
+    const errorsForFix =
+      options.runtimeErrors && options.runtimeErrors.length > 0
+        ? options.runtimeErrors
+        : runtimeErrorsRef.current;
+    let reviewForDebug = (options.reviewText ?? debugReviewText).trim();
 
-    if (!promptToUse.trim() && attachedImages.length === 0) return;
+    const rawComposerPrompt =
+      options.overridePrompt !== undefined ? options.overridePrompt : inputPrompt;
+    const historyForReview = options.overrideMessages ?? messages;
+
+    // Composer Debug mode → pull latest review from chat if not pasted
+    if (
+      isDebugMode &&
+      !isFixMode &&
+      !reviewForDebug &&
+      !(options.findings && options.findings.length) &&
+      files
+    ) {
+      const fromChat = extractReviewFromChat(historyForReview);
+      if (fromChat) {
+        reviewForDebug = fromChat;
+        options.reviewText = fromChat;
+      }
+    }
+
+    // Chat-driven debug: "fix all bugs" after a review — no Bug-panel paste required
+    if (!isFixMode && !isDebugMode && files && isChatDebugFixIntent(rawComposerPrompt)) {
+      const fromChat = extractReviewFromChat(historyForReview);
+      if (fromChat) {
+        isDebugMode = true;
+        reviewForDebug = fromChat;
+        options.mode = "debug";
+        options.reviewText = fromChat;
+        options.skipWarning = true;
+      } else if (errorsForFix.length > 0) {
+        isFixMode = true;
+        options.mode = "fix";
+        options.skipWarning = true;
+      } else {
+        setError(
+          "No code review found in this chat yet. Ask for a review first, paste findings via the Bug panel, or wait for a preview error to use Fix."
+        );
+        return;
+      }
+    }
+
+    if (activeAgentMode === "plan" || activeAgentMode === "ask") {
+      options.skipWarning = true;
+    }
+
+    const promptToUse = options.overridePrompt !== undefined
+      ? options.overridePrompt
+      : isFixMode
+        ? inputPrompt.trim() ||
+          "Fix the runtime/compile errors shown below. Make the smallest surgical changes needed."
+        : isDebugMode
+          ? inputPrompt.trim() ||
+            "Apply the code-review findings below with the smallest surgical patches. Do not rebuild unrelated features."
+          : inputPrompt;
+
+    if (!promptToUse.trim() && attachedImages.length === 0 && !isFixMode && !isDebugMode) return;
+    if (isFixMode && errorsForFix.length === 0) {
+      setError("No runtime errors captured yet. Wait for the preview/terminal to report an error.");
+      return;
+    }
+    if (isDebugMode && !reviewForDebug && !(options.findings && options.findings.length)) {
+      setError(
+        "Debug mode needs a code review in this chat (or paste findings in the Bug panel)."
+      );
+      return;
+    }
+    if ((isFixMode || isDebugMode) && !files) {
+      setError("Open or generate a project first so debug/fix can patch files.");
+      return;
+    }
 
     if (isListening) {
       recognitionRef.current?.stop();
@@ -1424,8 +1929,12 @@ child.stderr.on('data', data => {
     }
 
     let isUpdateMode = files !== null && !options.forceCreate;
+    if (isFixMode || isDebugMode) {
+      isUpdateMode = true;
+      options.skipWarning = true;
+    }
 
-    if (isUpdateMode && !options.skipWarning) {
+    if (isUpdateMode && !options.skipWarning && !isFixMode && !isDebugMode) {
       const promptLower = promptToUse.toLowerCase().trim();
 
       const isErrorLog = /(error|failed|fail|compile|exception|traceback|syntax|expected|caused by|dismissed|not working|cannot|can not|can't|cant|dont|don't|doesnt|doesn't|wont|won't|bug|broken|issue|missing)/i.test(promptLower) || promptLower.includes('```');
@@ -1489,7 +1998,28 @@ child.stderr.on('data', data => {
 
     const imagesToSend = attachedImages.length > 0 ? attachedImages : undefined;
 
-    const newMessagesToSend: Message[] = [...currentMessages, { id: generateUniqueId(), role: "user", content: promptToUse || "Please implement the attached design.", images: imagesToSend }];
+    let userContent = promptToUse || "Please implement the attached design.";
+    if (isFixMode && errorsForFix.length > 0) {
+      userContent +=
+        `\n\n--- Runtime/compile errors ---\n` +
+        errorsForFix
+          .slice(0, 5)
+          .map((e, i) => `${i + 1}. ${e.slice(0, 1500)}`)
+          .join("\n\n");
+    }
+    if (isDebugMode && reviewForDebug) {
+      userContent += `\n\n--- Code review / findings ---\n${reviewForDebug.slice(0, 6000)}`;
+    }
+
+    const newMessagesToSend: Message[] = [
+      ...currentMessages,
+      {
+        id: generateUniqueId(),
+        role: "user",
+        content: userContent,
+        images: imagesToSend,
+      },
+    ];
     setMessages(newMessagesToSend);
 
     if (options.overridePrompt === undefined) setInputPrompt("");
@@ -1500,11 +2030,26 @@ child.stderr.on('data', data => {
     else setLoading(true);
 
     setError(null);
+    setContinueState(null);
+
+    const continueSnapshot = {
+      prompt: promptToUse,
+      agentMode: isFixMode
+        ? ("agent" as AgentMode)
+        : isDebugMode
+          ? ("debug" as AgentMode)
+          : activeAgentMode,
+      mode: isFixMode ? ("fix" as const) : isDebugMode ? ("debug" as const) : undefined,
+      reviewText: isDebugMode ? reviewForDebug : undefined,
+      runtimeErrors: isFixMode ? errorsForFix : undefined,
+      seedPlot: options.seedPlot || null,
+    };
 
     const controller = new AbortController();
     setAbortController(controller);
 
     const activeFramework = options.overrideFramework || framework;
+    let streamedVisible = "";
 
     if (currentChatId) {
       const syncMode = isUpdateMode ? 'refactor' : (!currentFilesState ? 'architect' : 'chat');
@@ -1526,13 +2071,45 @@ child.stderr.on('data', data => {
           attachedImages: imagesToSend,
           currentFiles: currentFilesState,
           customApiKey,
-          framework: activeFramework,
-          taggedFiles: activeTags
+          framework: bootFrameworkId(
+            resolveProjectProfile({
+              mode: stackMode,
+              presetId: framework,
+              customStack,
+              prompt: promptToUse,
+              files: currentFilesState,
+            })
+          ) || activeFramework,
+          stackMode,
+          customStack: stackMode === "custom" ? customStack : undefined,
+          projectProfile: resolveProjectProfile({
+            mode: stackMode,
+            presetId: framework,
+            customStack,
+            prompt: promptToUse,
+            files: currentFilesState,
+          }),
+          taggedFiles: activeTags,
+          agentMode: isFixMode
+            ? "agent"
+            : isDebugMode
+              ? "debug"
+              : activeAgentMode,
+          seedPlot: options.seedPlot || undefined,
+          mode: isFixMode ? "fix" : isDebugMode ? "debug" : undefined,
+          runtimeErrors: isFixMode ? errorsForFix : undefined,
+          reviewText: isDebugMode ? reviewForDebug : undefined,
+          findings: isDebugMode ? options.findings : undefined,
         }),
         signal: controller.signal
       });
 
       if (!res.ok) throw new Error(await res.text() || "Failed to process request");
+
+      if (isDebugMode) {
+        setIsDebugOpen(false);
+        setDebugReviewText("");
+      }
 
       setLoading(false);
       setIsStreaming(true);
@@ -1551,21 +2128,8 @@ child.stderr.on('data', data => {
 
           const chunk = decoder.decode(value, { stream: true });
           rawText += chunk;
-
-          const fileStartIndex = rawText.indexOf("<FILE_START");
-          const mismatchIndex = rawText.indexOf("<MISMATCH");
-          const ruleIndex = rawText.indexOf("<NEW_RULE");
-
-          let cutIndex = -1;
-          if (fileStartIndex !== -1) cutIndex = fileStartIndex;
-          if (mismatchIndex !== -1 && (cutIndex === -1 || mismatchIndex < cutIndex)) cutIndex = mismatchIndex;
-          if (ruleIndex !== -1 && (cutIndex === -1 || ruleIndex < cutIndex)) cutIndex = ruleIndex;
-
-          if (cutIndex !== -1) {
-            visibleText = rawText.substring(0, cutIndex).trim();
-          } else {
-            visibleText = rawText;
-          }
+          visibleText = visibleStreamText(rawText);
+          streamedVisible = visibleText;
 
           setMessages(prev => {
             const updated = [...prev];
@@ -1577,23 +2141,19 @@ child.stderr.on('data', data => {
 
       setIsStreaming(false);
 
-      const mergedFiles: Record<string, string> = currentFilesState ? { ...currentFilesState } : {};
+      const parsed = parseGenerateStream(rawText, currentFilesState || {});
       let isConversational = false;
-      let assistantMessage = visibleText.trim() || (isUpdateMode ? "I have updated the files as requested." : "Project generated successfully! What should we build next?");
+      let assistantMessage =
+        parsed.assistantVisibleText.trim() ||
+        (isUpdateMode
+          ? "I have updated the files as requested."
+          : "Project generated successfully! What should we build next?");
 
-      const mismatchMatch = /<MISMATCH\s+requested=["']([^"']+)["']\s*\/>/i.exec(rawText);
-
-      if (mismatchMatch) {
-        let targetFramework = mismatchMatch[1].toLowerCase().trim();
-
-        if (targetFramework.includes('vue')) targetFramework = 'vue-vite';
-        else if (targetFramework.includes('react') && !targetFramework.includes('next')) targetFramework = 'react-vite';
-        else if (targetFramework.includes('next')) targetFramework = 'nextjs';
-        else if (targetFramework.includes('angular')) targetFramework = 'angular';
-        else if (targetFramework.includes('vanilla') || targetFramework.includes('html')) targetFramework = 'vanilla-vite';
-
+      if (parsed.mismatchTarget) {
+        const targetFramework = parsed.mismatchTarget;
         if (targetFramework === activeFramework) {
-          assistantMessage = "I encountered a minor generation error parsing the framework. Please click 'Generate' again to retry.";
+          assistantMessage =
+            "I encountered a minor generation error parsing the framework. Please click 'Generate' again to retry.";
           isConversational = true;
         } else {
           setMismatchData({ target: targetFramework, prompt: promptToUse });
@@ -1604,85 +2164,100 @@ child.stderr.on('data', data => {
         }
       }
 
-      // 🚀 BULLETPROOF PARSER: Stops at </FILE_END> OR the next <FILE_START>
-      const fileRegex = /<FILE_START\s+path=["']?([^"'>]+)["']?\s*>([\s\S]*?)(?=<\/FILE_END>|<FILE_START|$)/gi;
-      let match;
-      let appliedChanges = 0;
-
-      // 1. Parse full file replacements or brand new files
-      while ((match = fileRegex.exec(rawText)) !== null) {
-        let path = match[1].trim();
-        if (!path.startsWith('/')) path = '/' + path;
-        let newContent = match[2].replace(/^```[a-z]*\n?/mi, '').replace(/\n?```$/i, '').trim();
-        newContent = newContent.replace(/<\/?FILE_START[^>]*>/gi, '').replace(/<\/?FILE_END>/gi, '').trim();
-        mergedFiles[path] = newContent;
-        appliedChanges++;
-      }
-
-      // 2. Parse Diffs/Patches for existing files
-      const updateRegex = /<UPDATE\s+path=["']?([^"'>]+)["']?\s*>([\s\S]*?)(?:<\/UPDATE>|$)/gi;
-      const replaceRegex = /<REPLACE\s+start=["']?(\d+)["']?\s+end=["']?(\d+)["']?\s*>([\s\S]*?)<\/REPLACE>/gi;
-
-      let updateMatch;
-      while ((updateMatch = updateRegex.exec(rawText)) !== null) {
-        let path = updateMatch[1].trim();
-        if (!path.startsWith('/')) path = '/' + path;
-
-        const originalContent = mergedFiles[path] || "";
-        const lines = originalContent.split('\n');
-
-        const replaceBlocks = [];
-        let replaceMatch;
-        while ((replaceMatch = replaceRegex.exec(updateMatch[2])) !== null) {
-          replaceBlocks.push({
-            start: parseInt(replaceMatch[1], 10),
-            end: parseInt(replaceMatch[2], 10),
-            content: replaceMatch[3].replace(/^```[a-z]*\n?/mi, '').replace(/\n?```$/i, '').trim()
-          });
-        }
-
-        // Apply patches from bottom to top (reverse order) so line numbers don't shift during edits!
-        replaceBlocks.sort((a, b) => b.start - a.start).forEach(block => {
-          const startIndex = Math.max(0, block.start - 1);
-          const deleteCount = Math.max(0, block.end - block.start + 1);
-          lines.splice(startIndex, deleteCount, block.content);
-        });
-
-        mergedFiles[path] = lines.join('\n');
-        appliedChanges++;
-      }
-
-      // 🚀 3. Parse Autonomous File Deletions (Ghost File Fix)
-      const deleteRegex = /<DELETE\s+path=["']?([^"'>]+)["']?\s*\/>/gi;
-      let deleteMatch;
-      const destroyFilesQueue: string[] = [];
-
-      while ((deleteMatch = deleteRegex.exec(rawText)) !== null) {
-        let path = deleteMatch[1].trim();
-        if (!path.startsWith('/')) path = '/' + path;
-
-        delete mergedFiles[path]; // Remove from React state
-        destroyFilesQueue.push(path.replace(/^\//, "")); // Queue for WebContainer OS destruction
-        appliedChanges++;
-      }
-
-      if (appliedChanges === 0) {
+      if (parsed.appliedChanges === 0) {
         isConversational = true;
       }
 
-      const cleanData = isConversational ? (currentFilesState || {}) : sanitizeAndPrepareFiles(mergedFiles, activeFramework, isUpdateMode);
-      if (!isConversational) setFiles(cleanData);
-
-      // (Attach destroy queue to the window so we can access it during the VM update below)
-      if (typeof window !== 'undefined') {
-        (window as Window & { _pendingDestroys?: string[] })._pendingDestroys = destroyFilesQueue;
+      // Plan / Ask never mutate the workspace
+      if (activeAgentMode === "plan" || activeAgentMode === "ask") {
+        isConversational = true;
       }
 
+      const pipelineFailed = /\[Agent:\s*Pipeline\]\s*Failed:/i.test(rawText);
+      // Fix/debug must apply patches; plain agent chat during update can be conversational
+      const patchMiss =
+        (isFixMode || isDebugMode) && parsed.appliedChanges === 0;
+      // Create/build run returned prose but no parseable files — offer Continue
+      const noFilesOnCreate =
+        !isUpdateMode &&
+        activeAgentMode !== "plan" &&
+        activeAgentMode !== "ask" &&
+        parsed.appliedChanges === 0 &&
+        (!currentFilesState || Object.keys(currentFilesState).length === 0);
+
+      if (activeAgentMode === "plan") {
+        const plot = extractPlotFromText(rawText) || extractPlotFromText(assistantMessage);
+        if (plot) setPendingPlot(plot);
+      } else if (options.seedPlot) {
+        setPendingPlot(null);
+      }
+
+      // Persist auto-learned rules from the model
+      const newRuleMatches = [...rawText.matchAll(/<NEW_RULE>([\s\S]*?)<\/NEW_RULE>/gi)];
+      if (newRuleMatches.length > 0 && userId) {
+        for (const m of newRuleMatches) {
+          const content = m[1]?.trim();
+          if (!content) continue;
+          fetch("/api/rules/add", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ content, category: "auto-learned" }),
+          }).catch(() => {});
+        }
+      }
+
+      const profileForApply = resolveProjectProfile({
+        mode: stackMode,
+        presetId: framework,
+        customStack,
+        prompt: promptToUse,
+        files: currentFilesState,
+      });
+
+      const bootId =
+        bootFrameworkId(profileForApply) ||
+        (profileForApply.webcontainer ? activeFramework : "");
+
+      const cleanData = isConversational
+        ? currentFilesState || {}
+        : sanitizeAndPrepareFiles(
+            parsed.files,
+            bootId || "custom",
+            isUpdateMode,
+            {
+              webcontainer: profileForApply.webcontainer,
+            }
+          );
+      if (!isConversational) {
+        setFiles(cleanData);
+        setActiveView("code");
+      }
+
+      if (typeof window !== "undefined") {
+        (window as Window & { _pendingDestroys?: string[] })._pendingDestroys = parsed.destroyPaths;
+      }
+
+      const { thinking: thinkingFromRaw } = extractThinking(rawText);
       const finalMessages: Message[] = [
         ...newMessagesToSend,
-        { id: generateUniqueId(), role: "assistant", content: assistantMessage, fileSnapshot: cleanData }
+        {
+          id: generateUniqueId(),
+          role: "assistant",
+          content: assistantMessage,
+          fileSnapshot: cleanData,
+          thinking: thinkingFromRaw || parsed.thinkingText || undefined,
+        },
       ];
       setMessages(finalMessages);
+
+      if (pipelineFailed || patchMiss || noFilesOnCreate) {
+        setContinueState(continueSnapshot);
+        setError(
+          pipelineFailed
+            ? "Agent pipeline failed partway through. Click Continue to retry."
+            : "No code changes were applied. Click Continue to retry with more context."
+        );
+      }
 
       const chatId = currentChatId || generateUniqueId();
       const existingChat = currentChatId ? history.find(h => h.id === currentChatId) : null;
@@ -1706,6 +2281,8 @@ child.stderr.on('data', data => {
         title: chatTitle,
         messages: historyMessages,
         framework: activeFramework,
+        stackMode,
+        customStack: stackMode === "custom" ? customStack : undefined,
         files: cleanData,
         isPinned: existingChat?.isPinned || false,
         isShared: existingChat?.isShared || false,
@@ -1723,6 +2300,11 @@ child.stderr.on('data', data => {
       }
 
       if (isConversational) return;
+
+      // Clear captured errors after a successful code update (fix or generate)
+      if (!isConversational && parsed.appliedChanges > 0) {
+        setRuntimeErrors([]);
+      }
 
       if (vmRef.current && isUpdateMode) {
         try {
@@ -1756,13 +2338,63 @@ child.stderr.on('data', data => {
     } catch (err: unknown) {
       if (err instanceof Error && err.name === 'AbortError') {
         console.log("Generation stopped by user.");
+        setContinueState(continueSnapshot);
+        setMessages((prev) => {
+          if (!prev.length) return prev;
+          const updated = [...prev];
+          const last = updated[updated.length - 1];
+          if (last?.role === "assistant") {
+            updated[updated.length - 1] = {
+              ...last,
+              content: `${(last.content || "").replace(/\s*▍\s*$/, "").trim()}\n\n*[Run stopped — click Continue to resume]*`,
+            };
+          }
+          return updated;
+        });
       } else {
         const rawError = err instanceof Error ? err.message : "An unexpected error occurred";
         const errorMessage = rawError.includes("429") || rawError.includes("Quota")
           ? "⚠️ High Traffic Alert: The daily free-tier AI limit has been reached. Please check back tomorrow, or enter your own API Key in settings."
           : rawError;
 
-        setMessages(newMessagesToSend);
+        // Preserve streamed partial assistant output and offer Continue when useful
+        const cleanedStream = streamedVisible.replace(/\s*▍\s*$/, "").trim();
+        const hadPartial =
+          /\[Agent:/.test(cleanedStream) || cleanedStream.length > 40;
+        if (hadPartial) {
+          setContinueState(continueSnapshot);
+          setMessages((prev) => {
+            if (!prev.length) {
+              return [
+                ...newMessagesToSend,
+                {
+                  id: generateUniqueId(),
+                  role: "assistant",
+                  content: `${cleanedStream}\n\n*[Run interrupted — click Continue to resume]*`,
+                },
+              ];
+            }
+            const updated = [...prev];
+            const last = updated[updated.length - 1];
+            if (last?.role === "assistant") {
+              updated[updated.length - 1] = {
+                ...last,
+                content: `${cleanedStream}\n\n*[Run interrupted — click Continue to resume]*`,
+              };
+              return updated;
+            }
+            return [
+              ...updated,
+              {
+                id: generateUniqueId(),
+                role: "assistant",
+                content: `${cleanedStream}\n\n*[Run interrupted — click Continue to resume]*`,
+              },
+            ];
+          });
+        } else {
+          setMessages(newMessagesToSend);
+        }
         setError(errorMessage);
       }
     } finally {
@@ -1779,10 +2411,14 @@ child.stderr.on('data', data => {
   const loadChat = async (chat: ChatSession) => {
     if (currentChatId === chat.id) {
       setActiveTab('workspace');
+      setChatCollapsed(false);
       return;
     }
 
     const previousFramework = framework;
+    setChatCollapsed(false);
+    setExplorerOpen(true);
+    setWcError(null);
 
     if (chat.messages) {
       setMessages(chat.messages);
@@ -1791,6 +2427,12 @@ child.stderr.on('data', data => {
     }
 
     setFramework(chat.framework);
+    if (chat.stackMode === "auto" || chat.stackMode === "preset" || chat.stackMode === "custom") {
+      setStackMode(chat.stackMode);
+    } else {
+      setStackMode("preset");
+    }
+    setCustomStack(typeof chat.customStack === "string" ? chat.customStack : "");
     setCurrentChatId(chat.id);
     setActiveTab('workspace');
 
@@ -1811,6 +2453,7 @@ child.stderr.on('data', data => {
         });
 
         setFiles(chat.files);
+        setActiveView("code");
 
         try {
           await applyFsDiff(vmRef.current, { create: diffFiles, destroy: destroyFiles });
@@ -1820,6 +2463,7 @@ child.stderr.on('data', data => {
         }
       } else {
         setFiles(chat.files);
+        setActiveView("code");
         setPreviewKey(prev => prev + 1);
       }
     } else {
@@ -1979,15 +2623,273 @@ child.stderr.on('data', data => {
   };
 
   const handleRebootSandbox = () => {
+    bootGenerationRef.current += 1;
+    if (previewRetryTimerRef.current) {
+      clearTimeout(previewRetryTimerRef.current);
+      previewRetryTimerRef.current = null;
+    }
+    try {
+      devProcessRef.current?.kill();
+    } catch {
+      /* ignore */
+    }
+    devProcessRef.current = null;
+    installedPkgHashRef.current = null;
+    setWcError(null);
+    setPreviewUrl(null);
+    setPreviewStatus("booting");
     setPreviewKey((prev) => prev + 1);
   };
 
   const handleDevelopNew = () => {
+    // Cancel any in-flight generation so we don't resurrect a half-started workspace.
+    if (abortController) {
+      abortController.abort();
+      setAbortController(null);
+    }
+    setLoading(false);
+    setIsStreaming(false);
+    setIsUpdating(false);
+    setIsGeneratingRemote(false);
+    setIsArchitectingRemote(false);
+    setIsRefactoringRemote(false);
+    setContinueState(null);
+    setError(null);
     setFiles(null);
     setMessages([]);
     setInputPrompt("");
     setCurrentChatId(null);
-    setActiveTab('workspace');
+    setActiveTab("workspace");
+    setChatCollapsed(false);
+    setExplorerOpen(true);
+    setWcError(null);
+    setPreviewUrl(null);
+    setPreviewStatus("idle");
+    setPreviewKey(0);
+    setNavHistory([]);
+    setNavIndex(-1);
+  };
+
+  /** Close chat rail — if no project files exist, return to home instead of an empty workspace. */
+  const handleCloseChatPanel = () => {
+    if (!files) {
+      handleDevelopNew();
+      return;
+    }
+    setChatCollapsed(true);
+  };
+
+  const runMonacoAction = (id: string) => {
+    try {
+      const ed = monacoEditorRef.current;
+      if (!ed) return;
+      const action = ed.getAction?.(id);
+      if (action?.run) {
+        void action.run();
+        return;
+      }
+      ed.trigger?.("spark-menu", id, null);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleIdeMenuAction = (action: SparkMenuAction) => {
+    switch (action) {
+      case "newTextFile": {
+        if (!files) return;
+        const base = "/untitled";
+        let path = `${base}.txt`;
+        let i = 1;
+        while (files[path] != null || files[path.replace(/^\//, "")] != null) {
+          path = `${base}-${i}.txt`;
+          i += 1;
+        }
+        setFiles((prev) => (prev ? { ...prev, [path]: "" } : { [path]: "" }));
+        setSelectedFile(path);
+        setActiveView("code");
+        setExplorerOpen(true);
+        break;
+      }
+      case "newProject":
+        handleDevelopNew();
+        break;
+      case "openZip":
+        fileInputRef.current?.click();
+        break;
+      case "openRecent":
+        setActiveTab("history");
+        setChatCollapsed(false);
+        break;
+      case "save":
+      case "saveAll":
+        // Autosync already persists editor edits to the sandbox / history.
+        pushOutputLog(action === "save" ? "Saved current file." : "Saved all files.");
+        break;
+      case "preferences":
+        setIsSettingsOpen(true);
+        break;
+      case "closeEditor":
+        setSelectedFile(null);
+        break;
+      case "closeProject":
+        handleDevelopNew();
+        break;
+      case "undo":
+        monacoEditorRef.current?.trigger?.("spark-menu", "undo", null);
+        break;
+      case "redo":
+        monacoEditorRef.current?.trigger?.("spark-menu", "redo", null);
+        break;
+      case "cut":
+        monacoEditorRef.current?.trigger?.("spark-menu", "cut", null);
+        break;
+      case "copy":
+        monacoEditorRef.current?.trigger?.("spark-menu", "copy", null);
+        break;
+      case "paste":
+        monacoEditorRef.current?.trigger?.("spark-menu", "paste", null);
+        break;
+      case "find":
+        setActiveView("code");
+        runMonacoAction("actions.find");
+        break;
+      case "replace":
+        setActiveView("code");
+        runMonacoAction("editor.action.startFindReplaceAction");
+        break;
+      case "findInFiles":
+      case "goToFile":
+        setExplorerOpen(true);
+        setActiveView("code");
+        break;
+      case "selectAll":
+        monacoEditorRef.current?.trigger?.("spark-menu", "selectAll", null);
+        break;
+      case "commandPalette":
+        setCommandPaletteOpen(true);
+        break;
+      case "explorer":
+        setExplorerOpen(true);
+        setActiveView("code");
+        break;
+      case "problems":
+        setIsTerminalOpen(true);
+        setPanelTab("problems");
+        break;
+      case "output":
+        setIsTerminalOpen(true);
+        setPanelTab("output");
+        break;
+      case "debugConsole":
+        setIsTerminalOpen(true);
+        setPanelTab("debug");
+        break;
+      case "terminal":
+        setIsTerminalOpen(true);
+        setPanelTab("terminal");
+        setTimeout(() => fitAddonRef.current?.fit(), 50);
+        break;
+      case "preview":
+        setActiveView("preview");
+        break;
+      case "editor":
+        setActiveView("code");
+        break;
+      case "fullscreen":
+        setIsFullscreen((v) => !v);
+        break;
+      case "chat":
+        setChatCollapsed(false);
+        break;
+      case "goToLine": {
+        const raw = window.prompt("Go to line:", "1");
+        const line = Number(raw);
+        if (!Number.isFinite(line) || line < 1) break;
+        setActiveView("code");
+        try {
+          monacoEditorRef.current?.revealLineInCenter?.(line);
+          monacoEditorRef.current?.setPosition?.({ lineNumber: line, column: 1 });
+          monacoEditorRef.current?.focus?.();
+        } catch {
+          /* ignore */
+        }
+        break;
+      }
+      case "back": {
+        if (navIndex <= 0) break;
+        const nextIdx = navIndex - 1;
+        const path = navHistory[nextIdx];
+        if (!path) break;
+        navSilentRef.current = true;
+        setNavIndex(nextIdx);
+        setSelectedFile(path);
+        setActiveView("code");
+        break;
+      }
+      case "forward": {
+        if (navIndex < 0 || navIndex >= navHistory.length - 1) break;
+        const nextIdx = navIndex + 1;
+        const path = navHistory[nextIdx];
+        if (!path) break;
+        navSilentRef.current = true;
+        setNavIndex(nextIdx);
+        setSelectedFile(path);
+        setActiveView("code");
+        break;
+      }
+      case "runPreview":
+        setActiveView("preview");
+        handleRebootSandbox();
+        break;
+      case "restart":
+        handleRebootSandbox();
+        break;
+      case "stop":
+        handleStopGeneration();
+        break;
+      case "review":
+        setIsDebugOpen(true);
+        break;
+      case "newTerminal":
+        handleNewTerminal();
+        break;
+      case "splitTerminal":
+        handleSplitTerminal();
+        break;
+      case "killTerminal":
+        handleKillTerminal();
+        break;
+      case "welcome":
+        handleDevelopNew();
+        break;
+      case "about":
+        setAboutOpen(true);
+        break;
+      case "shortcuts":
+        setShortcutsOpen(true);
+        break;
+      case "share":
+        if (isOwner) setIsShareModalOpen(true);
+        break;
+      case "export":
+        if (!isReadOnly) setIsGithubModalOpen(true);
+        break;
+      case "agentMode":
+        setAgentMode("agent");
+        setChatCollapsed(false);
+        break;
+      case "askMode":
+        setAgentMode("ask");
+        setChatCollapsed(false);
+        break;
+      case "planMode":
+        setAgentMode("plan");
+        setChatCollapsed(false);
+        break;
+      default:
+        break;
+    }
   };
 
   const sortedHistory = [...history].sort((a, b) => {
@@ -1997,6 +2899,58 @@ child.stderr.on('data', data => {
 
   const availableFiles = files ? Object.keys(files).filter(k => !k.startsWith('/node_modules') && !k.startsWith('/.next')) : [];
   const filteredFiles = availableFiles.filter(f => f.toLowerCase().includes(mentionQuery.toLowerCase()));
+
+  const openProjectFile = (path: string) => {
+    setSelectedFile(path);
+    setActiveView("code");
+    setExplorerOpen(true);
+    setIsFullscreen(false);
+    setChatFilesMenuOpen(false);
+  };
+
+  const toggleFilesMenu = () => {
+    if (!files) return;
+    setActiveView("code");
+    // If explorer is hidden, reopen it first (don't leave users stuck with no file tree).
+    if (!explorerOpen) {
+      setExplorerOpen(true);
+      setChatFilesMenuOpen(false);
+      return;
+    }
+    setExplorerOpen(true);
+    setChatFilesMenuOpen((v) => !v);
+  };
+
+  const renderFilesMenu = (paths: string[], placement: "below" | "above" = "below") => (
+    <div
+      className={`absolute z-50 w-72 max-h-72 overflow-y-auto rounded-lg border border-[var(--spark-border)] bg-[var(--spark-bg-elevated)] shadow-[0_16px_40px_-12px_rgba(0,0,0,0.65)] custom-scrollbar ${
+        placement === "above" ? "bottom-full left-0 mb-1" : "top-full left-0 mt-1"
+      }`}
+    >
+      <div className="sticky top-0 px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--spark-text-faint)] bg-[var(--spark-bg-elevated)] border-b border-[var(--spark-border-soft)]">
+        Project files · {paths.length}
+      </div>
+      {paths.length === 0 ? (
+        <p className="px-3 py-4 text-xs text-[var(--spark-text-muted)]">No files yet</p>
+      ) : (
+        paths.map((path) => (
+          <button
+            key={path}
+            type="button"
+            onClick={() => openProjectFile(path)}
+            className={`w-full text-left px-3 py-2 text-[12px] font-mono truncate transition-colors ${
+              selectedFile === path
+                ? "bg-white/[0.08] text-[var(--spark-text)]"
+                : "text-[var(--spark-text-muted)] hover:bg-white/[0.05] hover:text-[var(--spark-text)]"
+            }`}
+            title={path}
+          >
+            {path.replace(/^\//, "")}
+          </button>
+        ))
+      )}
+    </div>
+  );
 
   const handlePromptChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const val = e.target.value;
@@ -2066,8 +3020,8 @@ child.stderr.on('data', data => {
 
   if (!isLoaded) {
     return (
-      <div className="flex h-screen w-full items-center justify-center bg-gray-950">
-        <Loader2 className="w-10 h-10 text-blue-500 animate-spin" />
+      <div className="spark-shell flex h-screen w-full items-center justify-center">
+        <Loader2 className="w-7 h-7 text-[var(--spark-accent)] animate-spin" />
       </div>
     );
   }
@@ -2079,46 +3033,56 @@ child.stderr.on('data', data => {
   })();
 
   const SUGGESTIONS = [
-    { icon: <Zap size={14} className="text-yellow-400" />, text: "Build a SaaS Landing Page" },
-    { icon: <Box size={14} className="text-blue-400" />, text: "Create a React Dashboard" },
-    { icon: <ImageIcon size={14} className="text-purple-400" />, text: "Design a Glassmorphism UI" },
-    { icon: <FileCode2 size={14} className="text-green-400" />, text: "Develop a Next.js Blog" }
+    { text: "SaaS landing page" },
+    { text: "React admin dashboard" },
+    { text: "Next.js blog with MDX" },
   ];
 
+  const isEmptyHome =
+    !files &&
+    messages.length === 0 &&
+    activeTab === "workspace" &&
+    !loading &&
+    !isUpdating &&
+    !isStreaming &&
+    !isArchitectingRemote &&
+    !isRefactoringRemote;
+
   return (
-    <div className="flex flex-col lg:flex-row h-screen w-full bg-[#0E1117] text-white overflow-hidden font-sans relative selection:bg-blue-500/30">
+    <div className="spark-shell flex flex-col lg:flex-row h-screen w-full overflow-hidden relative selection:bg-[rgba(212,160,23,0.25)] lg:items-stretch">
 
       {!userId && !isGuest && (
-        <div className="absolute inset-0 z-[100] flex items-center justify-center bg-[#0E1117]/90 backdrop-blur-md p-4">
-          <div className="bg-gray-900 border border-gray-800 p-8 rounded-3xl w-full max-w-md shadow-[0_20px_60px_-15px_rgba(0,0,0,0.5)] relative text-center animate-in zoom-in-95 duration-500 ease-out">
-            <div className="w-24 h-24 mx-auto flex items-center justify-center mb-6 transition-transform hover:scale-105 duration-500">
-              <img src="/logo.jpg?v=hq" alt="Spark AI" className="w-full h-full object-cover mix-blend-screen" />
-            </div>
-
-            <h1 className="text-3xl font-extrabold text-white mb-3 tracking-tight">Spark AI</h1>
-            <p className="text-gray-400 mb-8 text-sm leading-relaxed">
-              Log in to seamlessly save your projects to the cloud, or jump right in as a guest.
+        <div className="absolute inset-0 z-[100] flex items-center justify-center bg-[rgba(14,16,20,0.92)] backdrop-blur-sm p-4">
+          <div className="bg-[var(--spark-bg-elevated)] border border-[var(--spark-border)] p-10 rounded-2xl w-full max-w-md relative text-center spark-anim-rise">
+            <p className="spark-display text-[11px] font-semibold uppercase tracking-[0.22em] text-[var(--spark-accent)] mb-4">
+              Spark AI
+            </p>
+            <h1 className="spark-display text-4xl font-bold text-[var(--spark-text)] mb-3 tracking-tight">
+              Sign in to continue
+            </h1>
+            <p className="text-[var(--spark-text-muted)] mb-8 text-sm leading-relaxed max-w-sm mx-auto">
+              Save projects to the cloud, or continue as a guest for a local session.
             </p>
 
             <div className="space-y-3">
               <SignInButton mode="modal">
-                <button className="w-full bg-blue-600 hover:bg-blue-500 text-white font-bold py-3.5 rounded-xl transition-all shadow-lg hover:shadow-blue-500/20 active:scale-[0.98]">
+                <button className="w-full bg-[var(--spark-accent)] hover:bg-[var(--spark-accent-strong)] text-[#1a1408] font-semibold py-3.5 rounded-xl transition-colors active:scale-[0.98]">
                   Sign In
                 </button>
               </SignInButton>
 
               <SignUpButton mode="modal">
-                <button className="w-full bg-gray-800 hover:bg-gray-700 text-white font-bold py-3.5 rounded-xl border border-gray-700 transition-all active:scale-[0.98]">
+                <button className="w-full bg-transparent hover:bg-[var(--spark-bg-soft)] text-[var(--spark-text)] font-semibold py-3.5 rounded-xl border border-[var(--spark-border)] transition-colors active:scale-[0.98]">
                   Create Account
                 </button>
               </SignUpButton>
 
-              <div className="pt-4 border-t border-gray-800/50 mt-4">
+              <div className="pt-5 border-t border-[var(--spark-border-soft)] mt-2">
                 <button
                   onClick={() => setIsGuest(true)}
-                  className="w-full text-gray-500 hover:text-gray-300 font-medium py-2 transition-colors text-sm"
+                  className="w-full text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] font-medium py-2 transition-colors text-sm"
                 >
-                  Continue as Guest (Progress won&apos;t be saved)
+                  Continue as Guest
                 </button>
               </div>
             </div>
@@ -2398,6 +3362,141 @@ child.stderr.on('data', data => {
         </div>
       )}
 
+      {isDebugOpen && (
+        <div className="absolute inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-md p-4 animate-in fade-in duration-300">
+          <div className="bg-gray-900 border border-amber-500/20 p-6 rounded-2xl w-full max-w-lg shadow-[0_20px_60px_-15px_rgba(0,0,0,0.5)] relative animate-in slide-in-from-top-8 zoom-in-95 duration-300 ease-out">
+            <button
+              onClick={() => setIsDebugOpen(false)}
+              className="absolute top-4 right-4 text-gray-500 hover:text-white transition-colors"
+            >
+              <X className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-3 mb-4">
+              <div className="p-2 bg-amber-500/10 rounded-lg border border-amber-500/20">
+                <Bug className="w-5 h-5 text-amber-400" />
+              </div>
+              <div>
+                <h2 className="text-xl font-bold text-white tracking-tight">Debug from review</h2>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  Paste review notes, or after a review in chat just type{" "}
+              <span className="text-amber-200/90">fix all bugs</span> in the composer.
+                </p>
+              </div>
+            </div>
+            <textarea
+              value={debugReviewText}
+              onChange={(e) => setDebugReviewText(e.target.value)}
+              placeholder={"Examples:\n- /app/page.tsx:42: Add loading state on submit\n- /lib/db.ts: Ensure unique ids\n- Validate email before create"}
+              className="w-full min-h-[180px] bg-gray-950 border border-gray-800 rounded-xl px-4 py-3 text-sm text-gray-200 focus:ring-2 focus:ring-amber-500/40 outline-none resize-y custom-scrollbar mb-2"
+            />
+            {(() => {
+              const n = debugReviewText.trim()
+                ? parseReviewText(debugReviewText).length
+                : 0;
+              return n > 0 ? (
+                <p className="text-[11px] text-amber-200/70 mb-4">
+                  Parsed {n} {n === 1 ? "finding" : "findings"} ready to apply
+                </p>
+              ) : (
+                <div className="mb-4" />
+              );
+            })()}
+            <div className="flex gap-3">
+              <button
+                onClick={() => setIsDebugOpen(false)}
+                className="w-full bg-gray-800 hover:bg-gray-700 text-gray-300 font-semibold py-3 rounded-xl transition-all border border-gray-700"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() =>
+                  handleGenerate({
+                    mode: "debug",
+                    skipWarning: true,
+                    reviewText: debugReviewText,
+                    overridePrompt:
+                      "Apply the pasted code-review findings with the smallest surgical patches. Include a Debug checklist in your reply.",
+                  })
+                }
+                disabled={!debugReviewText.trim() || !files || loading || isUpdating || isStreaming}
+                className="w-full bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white font-semibold py-3 rounded-xl transition-all flex items-center justify-center gap-2 shadow-lg shadow-amber-900/20"
+              >
+                <Wand2 size={16} /> Apply fixes
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <SparkAboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
+
+      {shortcutsOpen && (
+        <div className="absolute inset-0 z-[90] flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-[var(--spark-border)] bg-[var(--spark-bg-elevated)] p-5 shadow-xl">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="spark-display text-lg font-semibold text-[var(--spark-text)]">Keyboard shortcuts</h2>
+              <button type="button" onClick={() => setShortcutsOpen(false)} className="text-[var(--spark-text-muted)] hover:text-[var(--spark-text)]">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <ul className="space-y-2 text-[12px] text-[var(--spark-text-muted)]">
+              <li className="flex justify-between gap-4"><span>Command Palette</span><span className="text-[var(--spark-text-faint)]">Ctrl+Shift+P</span></li>
+              <li className="flex justify-between gap-4"><span>Explorer</span><span className="text-[var(--spark-text-faint)]">Ctrl+Shift+E / View → Explorer</span></li>
+              <li className="flex justify-between gap-4"><span>Terminal</span><span className="text-[var(--spark-text-faint)]">Ctrl+`</span></li>
+              <li className="flex justify-between gap-4"><span>Go to File</span><span className="text-[var(--spark-text-faint)]">Ctrl+P</span></li>
+              <li className="flex justify-between gap-4"><span>Find</span><span className="text-[var(--spark-text-faint)]">Ctrl+F</span></li>
+              <li className="flex justify-between gap-4"><span>Save</span><span className="text-[var(--spark-text-faint)]">Ctrl+S</span></li>
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {commandPaletteOpen && (
+        <div className="absolute inset-0 z-[90] flex items-start justify-center bg-black/50 p-4 pt-[12vh]">
+          <div className="w-full max-w-lg rounded-xl border border-[var(--spark-border)] bg-[var(--spark-bg-elevated)] shadow-xl overflow-hidden">
+            <div className="px-3 py-2 border-b border-[var(--spark-border-soft)] text-[11px] text-[var(--spark-text-faint)] uppercase tracking-wider">
+              Command Palette
+            </div>
+            <div className="max-h-72 overflow-y-auto custom-scrollbar py-1">
+              {(
+                [
+                  ["explorer", "View: Show Explorer"],
+                  ["terminal", "View: Toggle Terminal"],
+                  ["chat", "View: Show Chat"],
+                  ["preview", "View: Open Preview"],
+                  ["editor", "View: Open Editor"],
+                  ["goToFile", "Go: Go to File"],
+                  ["find", "Edit: Find"],
+                  ["restart", "Run: Restart"],
+                  ["review", "Run: Review / Debug"],
+                  ["preferences", "File: Preferences"],
+                  ["about", "Help: About"],
+                ] as Array<[SparkMenuAction, string]>
+              ).map(([action, label]) => (
+                <button
+                  key={action}
+                  type="button"
+                  onClick={() => {
+                    setCommandPaletteOpen(false);
+                    handleIdeMenuAction(action);
+                  }}
+                  className="w-full text-left px-3 py-2 text-[13px] text-[var(--spark-text)] hover:bg-white/[0.06]"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setCommandPaletteOpen(false)}
+              className="w-full border-t border-[var(--spark-border-soft)] py-2 text-[12px] text-[var(--spark-text-muted)] hover:text-[var(--spark-text)]"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
+
       {isSettingsOpen && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4 animate-in fade-in duration-300">
           <div className="bg-gray-900 border border-gray-800 p-6 rounded-2xl w-full max-w-md shadow-[0_20px_60px_-15px_rgba(0,0,0,0.5)] relative animate-in slide-in-from-top-8 zoom-in-95 duration-300 ease-out">
@@ -2504,50 +3603,84 @@ child.stderr.on('data', data => {
         </div>
       )}
 
-      {!isFullscreen && (
-        <div className="w-full lg:w-[420px] h-[50vh] lg:h-full flex flex-col border-b lg:border-b-0 lg:border-r border-gray-800/60 shrink-0 relative bg-[#0B0D11] transition-all duration-300 ease-in-out shadow-2xl z-20">
+      {!isFullscreen && !(chatCollapsed && !isEmptyHome) && (
+        <div
+          className={`flex flex-col relative isolate z-30 bg-[var(--spark-bg-panel)] transition-[width,height] duration-300 ease-in-out ${
+            isEmptyHome
+              ? "w-full h-full border-0 bg-transparent"
+              : "spark-chat-rail order-2 w-full h-[42vh] shrink-0 border-t lg:border-t-0 lg:border-l border-[var(--spark-border-soft)]"
+          }`}
+        >
 
-          <div className="flex items-center justify-between px-6 py-4 border-b border-gray-800/60 sticky top-0 bg-[#0B0D11]/90 backdrop-blur z-10 shrink-0">
+          <div
+            className={`flex items-center justify-between sticky top-0 z-10 shrink-0 ${
+              isEmptyHome
+                ? "px-5 py-3.5 bg-transparent border-b border-transparent"
+                : "px-3 py-2 border-b border-[var(--spark-border-soft)] bg-[var(--spark-bg-panel)]"
+            }`}
+          >
             {activeTab === 'workspace' ? (
-              <div className="flex items-center gap-3 animate-in fade-in slide-in-from-left-4 duration-300">
-                <div className="w-11 h-11 shrink-0 flex items-center justify-center">
-                  <img src="/logo.jpg?v=hq" alt="Spark AI" className="w-full h-full object-cover mix-blend-screen" />
-                </div>
-                <h1 className="text-lg font-extrabold tracking-tight">Spark AI</h1>
+              <div className="flex items-center gap-2.5 min-w-0">
+                {!isEmptyHome && (
+                  <div className="w-6 h-6 shrink-0 rounded overflow-hidden border border-[var(--spark-border)]">
+                    <img src="/logo.jpg?v=hq" alt="" className="w-full h-full object-cover" />
+                  </div>
+                )}
+                <h1 className={`spark-display tracking-tight truncate ${isEmptyHome ? "text-sm font-semibold uppercase tracking-[0.18em] text-[var(--spark-text-muted)]" : "text-[13px] font-semibold text-[var(--spark-text)]"}`}>
+                  {isEmptyHome ? "Spark AI" : "Chat"}
+                </h1>
               </div>
             ) : (
-              <div className="flex items-center gap-2 animate-in fade-in slide-in-from-right-4 duration-300">
-                <button onClick={() => setActiveTab('workspace')} className="p-1.5 text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-all active:scale-95">
+              <div className="flex items-center gap-2">
+                <button onClick={() => setActiveTab('workspace')} className="p-1.5 text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-[var(--spark-bg-soft)] rounded-lg transition-colors active:scale-95">
                   <ChevronLeft className="w-5 h-5" />
                 </button>
-                <h1 className="text-lg font-bold tracking-tight">
-                  {activeTab === 'trash' ? 'Trash Bin' : activeTab === 'shared' ? 'Shared with me' : 'Project History'}
+                <h1 className="spark-display text-base font-bold tracking-tight">
+                  {activeTab === 'trash' ? 'Trash' : activeTab === 'shared' ? 'Shared' : 'History'}
                 </h1>
               </div>
             )}
 
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-0.5">
               {activeTab !== 'history' && (
-                <button onClick={() => setActiveTab('history')} className="p-2 text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-all hover:scale-105 active:scale-95" title="History">
-                  <History className="w-5 h-5" />
+                <button onClick={() => setActiveTab('history')} className="p-2 text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-[var(--spark-bg-soft)] rounded-lg transition-colors" title="History">
+                  <History className="w-[18px] h-[18px]" />
                 </button>
               )}
               {activeTab !== 'shared' && userId && (
-                <button onClick={() => setActiveTab('shared')} className="p-2 text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-all hover:scale-105 active:scale-95" title="Shared with me">
-                  <Inbox className="w-5 h-5" />
+                <button onClick={() => setActiveTab('shared')} className="p-2 text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-[var(--spark-bg-soft)] rounded-lg transition-colors" title="Shared with me">
+                  <Inbox className="w-[18px] h-[18px]" />
                 </button>
               )}
               {activeTab !== 'trash' && (
-                <button onClick={() => setActiveTab('trash')} className="p-2 text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-all hover:scale-105 active:scale-95" title="Trash">
-                  <Trash2 className="w-5 h-5" />
+                <button onClick={() => setActiveTab('trash')} className="p-2 text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-[var(--spark-bg-soft)] rounded-lg transition-colors" title="Trash">
+                  <Trash2 className="w-[18px] h-[18px]" />
                 </button>
               )}
 
-              <button onClick={() => setIsSettingsOpen(true)} className="p-2 text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-all hover:scale-105 active:scale-95" title="Settings">
-                <Settings className="w-5 h-5" />
+              <button
+                onClick={() => setIsDebugOpen(true)}
+                disabled={!files || isReadOnly || loading || isUpdating || isStreaming}
+                className="p-2 text-[var(--spark-text-muted)] hover:text-[var(--spark-accent)] hover:bg-[var(--spark-bg-soft)] rounded-lg transition-colors disabled:opacity-35"
+                title="Review / Debug"
+              >
+                <Bug className="w-[18px] h-[18px]" />
               </button>
+              <button onClick={() => setIsSettingsOpen(true)} className="p-2 text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-[var(--spark-bg-soft)] rounded-lg transition-colors" title="Settings">
+                <Settings className="w-[18px] h-[18px]" />
+              </button>
+              {!isEmptyHome && (
+                <button
+                  type="button"
+                  onClick={handleCloseChatPanel}
+                  className="p-2 text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-[var(--spark-bg-soft)] rounded-lg transition-colors"
+                  title={files ? "Close chat panel" : "Back to home"}
+                >
+                  <PanelRightClose className="w-[18px] h-[18px]" />
+                </button>
+              )}
               {userId && (
-                <div className="ml-2 pl-2 border-l border-gray-800 flex items-center">
+                <div className="ml-2 pl-2 border-l border-[var(--spark-border)] flex items-center">
                   <UserButton />
                 </div>
               )}
@@ -2701,25 +3834,42 @@ child.stderr.on('data', data => {
             </div>
           ) : (
             <div className="flex-1 flex flex-col h-full overflow-hidden relative">
+              {isEmptyHome && <div className="spark-atmosphere absolute inset-0 pointer-events-none" />}
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar scroll-smooth">
+              <div
+                className={`flex-1 custom-scrollbar scroll-smooth relative z-[1] ${
+                  isEmptyHome
+                    ? "overflow-visible flex flex-col justify-center px-6 pt-2 pb-2 min-h-0"
+                    : "overflow-y-auto p-4 space-y-6"
+                }`}
+              >
                 {messages.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-center animate-in fade-in zoom-in-95 duration-700 w-full px-4">
-                    <div className="w-14 h-14 rounded-full bg-gradient-to-br from-blue-500/20 to-purple-500/20 border border-blue-500/20 flex items-center justify-center shadow-[0_0_30px_rgba(59,130,246,0.15)] mb-4">
-                      <Bot size={28} className="text-blue-400" />
-                    </div>
-                    <h2 className="text-[22px] font-bold text-white mb-1.5 tracking-tight">What would you like to build?</h2>
-                    <p className="text-sm text-gray-400 leading-relaxed">
-                      Describe your vision, upload a design mockup, or choose a template to start generating your application.
-                    </p>
+                  <div className={`flex flex-col items-center text-center w-full ${isEmptyHome ? "max-w-2xl mx-auto shrink-0" : "h-full justify-center px-4"}`}>
+                    {isEmptyHome ? (
+                      <div className="w-full flex flex-col items-center mb-4">
+                        <h2 className="spark-display spark-anim-brand text-[2.5rem] sm:text-5xl font-extrabold text-[var(--spark-text)] mb-2 leading-none">
+                          Spark
+                        </h2>
+                        <p className="spark-anim-rise text-[14px] text-[var(--spark-text-muted)] leading-relaxed max-w-md" style={{ animationDelay: "0.12s" }}>
+                          Describe an app. We scaffold, preview, and iterate in one workspace.
+                        </p>
+                      </div>
+                    ) : (
+                      <div>
+                        <h2 className="spark-display text-xl font-bold text-[var(--spark-text)] mb-1.5 tracking-tight">Start a new project</h2>
+                        <p className="text-sm text-[var(--spark-text-muted)] leading-relaxed max-w-sm">
+                          Describe what to build, or import an existing project.
+                        </p>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   messages.map((msg, i) => (
                     <div key={msg.id || i} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} animate-in slide-in-from-bottom-4 fade-in duration-300`}>
 
                       {msg.role === 'assistant' && (
-                        <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-600/30 to-purple-600/30 flex items-center justify-center border border-blue-500/30 shrink-0 mr-3 mt-1 shadow-sm">
-                          <Bot size={16} className="text-blue-400" />
+                        <div className="w-7 h-7 rounded-md bg-[var(--spark-bg-soft)] flex items-center justify-center border border-[var(--spark-border)] shrink-0 mr-3 mt-1">
+                          <Bot size={14} className="text-[var(--spark-accent)]" />
                         </div>
                       )}
 
@@ -2741,9 +3891,9 @@ child.stderr.on('data', data => {
                           </div>
                         </div>
                       ) : (
-                        <div className={`relative group p-4 max-w-[85%] text-[14.5px] shadow-md leading-relaxed whitespace-pre-wrap flex flex-col gap-3 transition-transform duration-200 ${msg.role === 'user'
-                          ? 'bg-gradient-to-br from-blue-600 to-blue-700 text-white rounded-[24px] rounded-tr-[4px] shadow-blue-900/20 border border-blue-500/20'
-                          : 'bg-[#13151A] text-gray-200 border border-gray-800/80 rounded-[24px] rounded-tl-[4px] shadow-black/50'
+                        <div className={`relative group p-4 max-w-[85%] text-[14px] leading-relaxed whitespace-pre-wrap flex flex-col gap-3 ${msg.role === 'user'
+                          ? 'bg-[var(--spark-accent-dim)] text-[var(--spark-text)] rounded-2xl rounded-tr-md border border-[rgba(212,160,23,0.28)]'
+                          : 'bg-[var(--spark-bg-elevated)] text-[var(--spark-text)] border border-[var(--spark-border-soft)] rounded-2xl rounded-tl-md'
                           }`}>
                           {msg.role === 'user' && !loading && !isUpdating && !isStreaming && !isReadOnly && (
                             <button
@@ -2767,7 +3917,24 @@ child.stderr.on('data', data => {
 
                           {msg.role === 'assistant' ? (
                             <>
-                              {renderMessage(msg.content)}
+                              {msg.thinking ? (
+                                <ThinkingBlock
+                                  thinking={msg.thinking}
+                                  expanded={!!thinkingExpanded[msg.id || String(i)]}
+                                  onToggle={() =>
+                                    setThinkingExpanded((prev) => ({
+                                      ...prev,
+                                      [msg.id || String(i)]: !prev[msg.id || String(i)],
+                                    }))
+                                  }
+                                />
+                              ) : null}
+                              {renderMessage(msg.content, {
+                                live:
+                                  isStreaming &&
+                                  i === messages.length - 1 &&
+                                  msg.role === "assistant",
+                              })}
                               {msg.fileSnapshot && Object.keys(msg.fileSnapshot).length > 0 && !isReadOnly && i < messages.length - 1 && (
                                 <div className="mt-4 pt-3 border-t border-gray-800/50 flex justify-end">
                                   <button
@@ -2789,22 +3956,126 @@ child.stderr.on('data', data => {
                 )}
 
                 {((loading || isUpdating || isGeneratingRemote || isArchitectingRemote || isRefactoringRemote) && !isStreaming) && (
-                  <div className="flex justify-start animate-in fade-in slide-in-from-bottom-2 duration-300">
-                    <div className="w-8 h-8 rounded-full bg-gradient-to-br from-blue-600/30 to-purple-600/30 flex items-center justify-center border border-blue-500/30 shrink-0 mr-3 mt-1 shadow-sm">
-                      <Bot size={16} className="text-blue-400" />
-                    </div>
-                    <div className="p-4 px-5 bg-[#13151A] border border-gray-800/80 rounded-[24px] rounded-tl-[4px] flex items-center gap-2 text-gray-400 text-sm shadow-sm relative overflow-hidden">
-                      <div className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-[bounce_1.4s_infinite_ease-in-out_both] shadow-[0_0_8px_rgba(59,130,246,0.8)]" style={{ animationDelay: '-0.32s' }}></div>
-                      <div className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-[bounce_1.4s_infinite_ease-in-out_both] shadow-[0_0_8px_rgba(59,130,246,0.8)]" style={{ animationDelay: '-0.16s' }}></div>
-                      <div className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-[bounce_1.4s_infinite_ease-in-out_both] shadow-[0_0_8px_rgba(59,130,246,0.8)]"></div>
-                    </div>
+                  <div className="flex justify-start items-center gap-3 px-1 py-2">
+                    <Loader2 className="w-4 h-4 text-[var(--spark-accent)] animate-spin" />
+                    <span className="text-sm text-[var(--spark-text-muted)]">Working…</span>
                   </div>
                 )}
                 <div ref={chatEndRef} className="h-2" />
               </div>
 
-              <div className="p-4 bg-gradient-to-t from-[#0B0D11] via-[#0B0D11] to-transparent pt-8 pb-6 z-10 w-full flex-shrink-0">
+              <div className={`relative z-[1] w-full flex-shrink-0 ${isEmptyHome ? "max-w-2xl mx-auto px-6 pt-2 pb-8 bg-transparent" : "px-3 pt-2 pb-3 bg-[var(--spark-bg-panel)]"}`}>
+                {!isEmptyHome && files && (
+                  <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
+                    <div className="relative" ref={chatFilesMenuRef}>
+                      <button
+                        type="button"
+                        onClick={() => toggleFilesMenu()}
+                        className={`inline-flex items-center gap-1.5 px-2 h-6 rounded-md text-[11px] font-medium transition-colors ${
+                          chatFilesMenuOpen
+                            ? "text-[var(--spark-text)] bg-white/[0.08]"
+                            : "text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-white/[0.06]"
+                        }`}
+                        title="Browse project files"
+                        aria-expanded={chatFilesMenuOpen}
+                      >
+                        <Files className="w-3.5 h-3.5" />
+                        {availableFiles.length} Files
+                        <ChevronDown className={`w-3 h-3 transition-transform ${chatFilesMenuOpen ? "rotate-180" : ""}`} />
+                      </button>
+                      {chatFilesMenuOpen && renderFilesMenu(availableFiles, "above")}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {(loading || isUpdating || isStreaming) && (
+                        <button
+                          type="button"
+                          onClick={handleStopGeneration}
+                          className="inline-flex items-center gap-1 px-2.5 h-6 rounded-md text-[11px] font-medium text-[var(--spark-text)] bg-white/[0.08] hover:bg-white/[0.12] transition-colors"
+                        >
+                          <Square className="w-3 h-3 fill-current" /> Stop
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setIsDebugOpen(true)}
+                        disabled={isReadOnly || loading || isUpdating || isStreaming}
+                        className="px-2.5 h-6 rounded-md text-[11px] font-medium text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-white/[0.06] transition-colors disabled:opacity-35"
+                      >
+                        Review
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {error && <div className="mb-3 p-3 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 text-xs flex items-center gap-2 shadow-lg animate-in slide-in-from-bottom-2"><AlertTriangle size={14} className="shrink-0" /> {error}</div>}
+
+                {continueState && !loading && !isUpdating && !isStreaming && !isReadOnly && (
+                  <ContinueBanner
+                    onContinue={handleContinueGeneration}
+                    onDismiss={() => {
+                      setContinueState(null);
+                      // Stopped before any files were created — dismiss returns home.
+                      if (!files) handleDevelopNew();
+                    }}
+                  />
+                )}
+
+                {pendingPlot && !loading && !isUpdating && !isStreaming && !isReadOnly && (
+                  <PlanCard
+                    plot={pendingPlot}
+                    expanded={planCardExpanded}
+                    onToggleExpand={() => setPlanCardExpanded((v) => !v)}
+                    onDismiss={() => setPendingPlot(null)}
+                    onAccept={() => {
+                      setAgentMode("agent");
+                      setPendingPlot(null);
+                      handleGenerate({
+                        agentMode: "agent",
+                        seedPlot: pendingPlot,
+                        overridePrompt: `Implement the accepted architecture plot: ${pendingPlot.title}. ${pendingPlot.summary}`,
+                        skipWarning: true,
+                      });
+                    }}
+                  />
+                )}
+
+                {runtimeErrors.length > 0 && files && !loading && !isUpdating && !isStreaming && !isReadOnly && (
+                  <div className="mb-3 p-3 bg-amber-500/10 border border-amber-500/25 rounded-xl text-amber-100/90 text-xs shadow-lg animate-in slide-in-from-bottom-2 flex flex-col gap-2">
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle size={14} className="shrink-0 text-amber-400 mt-0.5" />
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold text-amber-300 mb-1">Preview / compile issues detected</p>
+                        <pre className="max-h-20 overflow-y-auto whitespace-pre-wrap break-words text-[11px] text-amber-100/70 custom-scrollbar">
+                          {runtimeErrors[runtimeErrors.length - 1].slice(0, 500)}
+                          {runtimeErrors[runtimeErrors.length - 1].length > 500 ? "…" : ""}
+                        </pre>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setRuntimeErrors([])}
+                        className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-gray-400 hover:text-white hover:bg-gray-800 transition-colors"
+                      >
+                        Dismiss
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleGenerate({
+                            mode: "fix",
+                            skipWarning: true,
+                            runtimeErrors,
+                            overridePrompt:
+                              "Fix the runtime/compile errors below with the smallest surgical patches. Do not rebuild unrelated features.",
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/20 border border-amber-500/40 text-amber-200 hover:bg-amber-500/30 transition-colors flex items-center gap-1.5"
+                      >
+                        <Wand2 size={12} /> Fix with AI
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="relative w-full">
 
@@ -2863,9 +4134,8 @@ child.stderr.on('data', data => {
                       <span className="text-sm font-medium tracking-wide">You have Viewer access. Editing is disabled.</span>
                     </div>
                   ) : (
-                    <div className="relative bg-[#13151A] border border-gray-800/80 rounded-[20px] flex flex-col focus-within:border-blue-500/50 focus-within:shadow-[0_0_20px_rgba(59,130,246,0.15)] transition-all duration-300 shadow-[0_8px_30px_rgba(0,0,0,0.4)]">
-
-                      <div className="absolute top-0 left-0 w-full h-[1px] bg-gradient-to-r from-transparent via-gray-700/50 to-transparent"></div>
+                    <div className={`spark-composer relative flex flex-col ${isEmptyHome ? "spark-anim-rise shadow-none" : ""}`} style={isEmptyHome ? { animationDelay: "0.18s" } : undefined}>
+                      <input type="file" ref={imageAttachRef} onChange={handleImageAttach} accept="image/*" multiple className="hidden" />
 
                       <textarea
                         ref={textareaRef}
@@ -2873,104 +4143,262 @@ child.stderr.on('data', data => {
                         onChange={handlePromptChange}
                         onKeyDown={handleKeyDown}
                         onPaste={handlePaste}
-                        placeholder={files ? "Type @ to select files, or paste an image..." : "Describe your app or paste an image (Ctrl+V)..."}
-                        className="w-full bg-transparent pl-5 pr-5 pt-4 pb-2 text-[14px] text-white focus:outline-none resize-none min-h-[72px] max-h-[250px] custom-scrollbar placeholder:text-gray-500"
+                        placeholder={
+                          files
+                            ? "Add a follow-up…"
+                            : "Describe the app you want to build…"
+                        }
+                        className="w-full bg-transparent px-3.5 pt-3 pb-1.5 text-[13px] leading-relaxed text-[var(--spark-text)] focus:outline-none resize-none min-h-[56px] max-h-[180px] custom-scrollbar placeholder:text-[var(--spark-text-faint)]"
                       />
 
-                      <div className="flex justify-between items-center px-3 pb-3 pt-1 flex-wrap gap-2">
-
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            onClick={toggleListening}
-                            className={`p-2 rounded-xl transition-all duration-200 hover:scale-105 active:scale-95 ${isListening ? 'bg-red-500/20 text-red-400 animate-pulse shadow-[0_0_15px_rgba(239,68,68,0.2)]' : 'text-gray-400 hover:bg-gray-800 hover:text-white'}`}
-                            title="Voice Typing"
-                          >
-                            <Mic className="w-[18px] h-[18px]" />
-                          </button>
-
-                          <input type="file" ref={imageAttachRef} onChange={handleImageAttach} accept="image/*" multiple className="hidden" />
-
-                          {!files && (
+                      {/* Cursor-like bar: mode left · actions right */}
+                      <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-0.5">
+                        <div className="flex items-center gap-0.5 min-w-0">
+                          <div className="relative z-50">
                             <button
-                              onClick={handleEnhance}
-                              disabled={isEnhancing || !inputPrompt.trim() || loading || isUpdating || isStreaming}
-                              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-gray-400 hover:text-purple-400 disabled:opacity-50 transition-all duration-200 rounded-lg hover:bg-gray-800/80 hover:scale-105 active:scale-95"
-                              title="Enhance Prompt"
+                              type="button"
+                              onClick={() => {
+                                setAgentModeMenuOpen(!agentModeMenuOpen);
+                                setFrameworkMenuOpen(false);
+                              }}
+                              className={`spark-composer-btn gap-1 pl-1.5 pr-1 text-[12px] font-medium ${
+                                agentModeMenuOpen ? "bg-white/[0.08] text-[var(--spark-text)]" : ""
+                              }`}
+                              title="Mode"
                             >
-                              {isEnhancing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
-                              <span className="hidden sm:inline tracking-wide">Enhance</span>
+                              {agentMode === "auto" ? (
+                                <span className="text-[14px] leading-none" aria-hidden>
+                                  ∞
+                                </span>
+                              ) : null}
+                              <span className="truncate">
+                                {{
+                                  auto: "Auto",
+                                  plan: "Plan",
+                                  agent: "Agent",
+                                  multitask: "Multitask",
+                                  debug: "Debug",
+                                  ask: "Ask",
+                                }[agentMode]}
+                              </span>
+                              <ChevronDown
+                                className={`w-3 h-3 opacity-50 transition-transform ${
+                                  agentModeMenuOpen ? "rotate-180" : ""
+                                }`}
+                              />
                             </button>
-                          )}
-                        </div>
+                            {agentModeMenuOpen && (
+                              <>
+                                <div
+                                  className="fixed inset-0 z-40"
+                                  onClick={() => setAgentModeMenuOpen(false)}
+                                />
+                                <div className="absolute bottom-full mb-1.5 left-0 w-[220px] rounded-lg border border-white/10 bg-[#1c1c1c] shadow-[0_8px_30px_rgba(0,0,0,0.45)] z-50 py-1 overflow-hidden">
+                                  {(
+                                    [
+                                      { id: "auto" as const, label: "Auto", hint: "Pick the best path", glyph: "∞" },
+                                      { id: "agent" as const, label: "Agent", hint: "Plan + build" },
+                                      { id: "plan" as const, label: "Plan", hint: "Architecture only" },
+                                      { id: "multitask" as const, label: "Multitask", hint: "Backend then frontend" },
+                                      { id: "debug" as const, label: "Debug", hint: "Fix from review" },
+                                      { id: "ask" as const, label: "Ask", hint: "Read-only Q&A" },
+                                    ] as const
+                                  ).map((m) => {
+                                    const selected = agentMode === m.id;
+                                    return (
+                                      <button
+                                        key={m.id}
+                                        type="button"
+                                        onClick={() => {
+                                          setAgentMode(m.id);
+                                          setAgentModeMenuOpen(false);
+                                        }}
+                                        className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 text-left transition-colors ${
+                                          selected ? "bg-white/[0.08]" : "hover:bg-white/[0.05]"
+                                        }`}
+                                      >
+                                        <span
+                                          className={`w-5 text-center shrink-0 text-[14px] leading-none ${
+                                            selected ? "text-[var(--spark-text)]" : "text-[var(--spark-text-faint)]"
+                                          }`}
+                                          aria-hidden
+                                        >
+                                          {"glyph" in m && m.glyph ? m.glyph : ""}
+                                        </span>
+                                        <span className="min-w-0 flex-1">
+                                          <span className={`block text-[13px] font-medium ${selected ? "text-[var(--spark-text)]" : "text-zinc-300"}`}>
+                                            {m.label}
+                                          </span>
+                                          <span className="block text-[11px] text-zinc-500 leading-tight">
+                                            {m.hint}
+                                          </span>
+                                        </span>
+                                        {selected ? (
+                                          <Check className="w-3.5 h-3.5 text-[var(--spark-text)] shrink-0 opacity-80" />
+                                        ) : (
+                                          <span className="w-3.5 shrink-0" />
+                                        )}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </>
+                            )}
+                          </div>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
                           {!files && (
-                            <div className="relative group z-50">
+                            <div className="relative z-50">
                               <button
-                                onClick={() => setFrameworkMenuOpen(!frameworkMenuOpen)}
-                                className="flex items-center gap-2 bg-gray-900 text-gray-300 text-xs font-semibold rounded-xl pl-3 pr-3 py-2 border border-gray-700 cursor-pointer focus:outline-none hover:bg-gray-800 hover:text-white transition-colors hover:border-gray-600 shadow-sm hover:scale-[1.02]"
+                                type="button"
+                                onClick={() => {
+                                  setFrameworkMenuOpen(!frameworkMenuOpen);
+                                  setAgentModeMenuOpen(false);
+                                }}
+                                className={`spark-composer-btn gap-1 pl-1.5 pr-1 text-[12px] font-medium max-w-[120px] ${
+                                  frameworkMenuOpen ? "bg-white/[0.08] text-[var(--spark-text)]" : ""
+                                }`}
+                                title="Project stack"
                               >
-                                {framework === 'nextjs' ? 'Next.js' : framework === 'react-vite' ? 'React (Vite)' : framework === 'vue-vite' ? 'Vue' : framework === 'angular' ? 'Angular' : 'Vanilla'}
-                                <ChevronDown className={`w-3.5 h-3.5 text-gray-400 group-hover:text-white transition-transform duration-200 ${frameworkMenuOpen ? 'rotate-180' : ''}`} />
+                                <span className="truncate">
+                                  {stackMode === "auto"
+                                    ? "Stack"
+                                    : stackMode === "custom"
+                                      ? customStack.trim() || "Custom"
+                                      : activeProfile.label}
+                                </span>
+                                <ChevronDown
+                                  className={`w-3 h-3 opacity-50 shrink-0 transition-transform ${
+                                    frameworkMenuOpen ? "rotate-180" : ""
+                                  }`}
+                                />
                               </button>
-
                               {frameworkMenuOpen && (
                                 <>
-                                  {/* Invisible backdrop to close menu when clicking outside */}
-                                  <div className="fixed inset-0 z-40 cursor-default" onClick={() => setFrameworkMenuOpen(false)}></div>
-
-                                  {/* The Custom Menu */}
-                                  <div className="absolute bottom-full mb-2 left-0 w-36 bg-[#1A1D24] border border-gray-700 rounded-xl shadow-2xl z-50 py-1.5 flex flex-col overflow-hidden animate-in fade-in slide-in-from-bottom-1 duration-200">
-                                    {[
-                                      { id: 'nextjs', label: 'Next.js' },
-                                      { id: 'react-vite', label: 'React (Vite)' },
-                                      { id: 'vue-vite', label: 'Vue' },
-                                      { id: 'angular', label: 'Angular' },
-                                      { id: 'vanilla-vite', label: 'Vanilla' }
-                                    ].map((fw) => (
+                                  <div
+                                    className="fixed inset-0 z-40"
+                                    onClick={() => setFrameworkMenuOpen(false)}
+                                  />
+                                  <div className="absolute bottom-full mb-1.5 left-0 w-56 rounded-lg border border-white/10 bg-[#1c1c1c] shadow-[0_8px_30px_rgba(0,0,0,0.45)] z-50 py-1 overflow-hidden">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setStackMode("auto");
+                                        setFrameworkMenuOpen(false);
+                                      }}
+                                      className={`w-full text-left px-3 py-1.5 text-[13px] transition-colors ${
+                                        stackMode === "auto"
+                                          ? "bg-white/[0.08] text-[var(--spark-text)]"
+                                          : "text-zinc-300 hover:bg-white/[0.05]"
+                                      }`}
+                                    >
+                                      Auto
+                                      <div className="text-[11px] text-zinc-500">Infer from prompt</div>
+                                    </button>
+                                    {JS_PRESETS.map((fw) => (
                                       <button
                                         key={fw.id}
+                                        type="button"
                                         onClick={() => {
+                                          setStackMode("preset");
                                           setFramework(fw.id);
                                           setFrameworkMenuOpen(false);
                                         }}
-                                        className={`text-left px-4 py-2 text-xs font-semibold transition-colors ${framework === fw.id ? 'bg-blue-600/20 text-blue-400' : 'text-gray-300 hover:bg-gray-800 hover:text-white'}`}
+                                        className={`w-full text-left px-3 py-1.5 text-[13px] transition-colors ${
+                                          stackMode === "preset" && framework === fw.id
+                                            ? "bg-white/[0.08] text-[var(--spark-text)]"
+                                            : "text-zinc-300 hover:bg-white/[0.05]"
+                                        }`}
                                       >
                                         {fw.label}
                                       </button>
                                     ))}
+                                    <div className="h-px bg-white/10 my-1" />
+                                    <div className="px-3 py-2">
+                                      <div className="text-[11px] text-zinc-500 mb-1">Custom stack</div>
+                                      <input
+                                        value={customStack}
+                                        onChange={(e) => {
+                                          setCustomStack(e.target.value);
+                                          setStackMode("custom");
+                                        }}
+                                        onKeyDown={(e) => e.stopPropagation()}
+                                        placeholder="e.g. python-fastapi"
+                                        className="w-full bg-black/40 border border-white/10 rounded-md px-2 py-1.5 text-[12px] text-zinc-200 outline-none focus:border-white/25"
+                                      />
+                                      <button
+                                        type="button"
+                                        className="mt-1.5 w-full text-[11px] font-medium text-zinc-400 hover:text-[var(--spark-text)]"
+                                        onClick={() => {
+                                          if (customStack.trim()) setStackMode("custom");
+                                          setFrameworkMenuOpen(false);
+                                        }}
+                                      >
+                                        Use custom
+                                      </button>
+                                    </div>
                                   </div>
                                 </>
                               )}
                             </div>
                           )}
+                        </div>
 
-                          <div className="relative z-40">
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          {!files && (
                             <button
-                              onClick={() => setAttachmentMenuOpen(!attachmentMenuOpen)}
-                              disabled={loading || isUpdating || isStreaming}
-                              className={`p-2 rounded-xl transition-all duration-200 hover:scale-105 active:scale-95 disabled:opacity-50 disabled:hover:scale-100 ${attachmentMenuOpen ? 'bg-gray-700 text-white shadow-inner' : 'bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white'}`}
-                              title="Add Attachment"
+                              type="button"
+                              onClick={handleEnhance}
+                              disabled={isEnhancing || !inputPrompt.trim() || loading || isUpdating || isStreaming}
+                              className="spark-composer-btn w-7"
+                              title="Enhance Prompt"
                             >
-                              <Plus className={`w-[18px] h-[18px] transition-transform duration-300 ${attachmentMenuOpen ? 'rotate-45' : ''}`} />
+                              {isEnhancing ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Wand2 className="w-3.5 h-3.5" />
+                              )}
                             </button>
-                          </div>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => setAttachmentMenuOpen(!attachmentMenuOpen)}
+                            disabled={loading || isUpdating || isStreaming}
+                            className={`spark-composer-btn w-7 ${attachmentMenuOpen ? "bg-white/[0.08] text-[var(--spark-text)]" : ""}`}
+                            title="Attach"
+                          >
+                            <Paperclip className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={toggleListening}
+                            className={`spark-composer-btn w-7 ${
+                              isListening ? "bg-white/[0.08] text-[var(--spark-text)]" : ""
+                            }`}
+                            title="Voice Typing"
+                          >
+                            <Mic className="w-3.5 h-3.5" />
+                          </button>
 
                           {(loading || isUpdating || isStreaming) ? (
                             <button
+                              type="button"
                               onClick={handleStopGeneration}
-                              className="p-2 bg-red-500 hover:bg-red-400 text-white rounded-xl transition-all duration-200 shadow-[0_0_15px_rgba(239,68,68,0.3)] hover:shadow-[0_0_25px_rgba(239,68,68,0.5)] hover:scale-105 active:scale-95 shrink-0"
-                              title="Stop Generating"
+                              className="spark-composer-stop inline-flex items-center justify-center shrink-0"
+                              title="Stop"
                             >
-                              <Square className="w-5 h-5 fill-current" />
+                              <Square className="w-2.5 h-2.5 fill-current" />
                             </button>
                           ) : (
                             <button
+                              type="button"
                               onClick={() => handleGenerate()}
                               disabled={!inputPrompt.trim() && attachedImages.length === 0}
-                              className="p-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl transition-all duration-200 hover:scale-105 active:scale-95 disabled:opacity-50 disabled:hover:scale-100 disabled:bg-gray-800 disabled:text-gray-500 shadow-lg hover:shadow-[0_0_20px_rgba(37,99,235,0.4)] shrink-0"
+                              className="spark-composer-send inline-flex items-center justify-center shrink-0"
+                              title="Send"
                             >
-                              <Send className="w-5 h-5 ml-0.5" />
+                              <ArrowUp className="w-3.5 h-3.5" strokeWidth={2.5} />
                             </button>
                           )}
                         </div>
@@ -2980,9 +4408,27 @@ child.stderr.on('data', data => {
 
                 </div>
 
-                {!isReadOnly && (
+                {!isReadOnly && isEmptyHome && (
                   <div className="text-center mt-2.5 pb-1">
-                    <span className="text-[11px] text-gray-500 font-medium tracking-wide">Press Enter to send, Shift + Enter for new line</span>
+                    <span className="spark-mono text-[11px] text-[var(--spark-text-faint)] tracking-wide">Enter to send · Shift+Enter for newline</span>
+                  </div>
+                )}
+
+                {isEmptyHome && (
+                  <div className="spark-anim-rise flex flex-wrap items-center justify-center gap-x-5 gap-y-2 mt-5" style={{ animationDelay: "0.28s" }}>
+                    {SUGGESTIONS.map((item) => (
+                      <button
+                        key={item.text}
+                        type="button"
+                        onClick={() => {
+                          setInputPrompt("");
+                          handleGenerate({ overridePrompt: `Build a ${item.text}`, forceCreate: true, skipWarning: true });
+                        }}
+                        className="spark-starter spark-mono text-[12px] pb-0.5"
+                      >
+                        {item.text}
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
@@ -2991,41 +4437,31 @@ child.stderr.on('data', data => {
         </div>
       )}
 
-      <div className="flex-1 flex flex-col h-screen overflow-hidden bg-[#0A0C10] relative">
+      {!isEmptyHome && (
+      <div className="spark-workspace-pane order-1 relative z-0 flex flex-1 flex-col h-[58vh] min-w-0 overflow-hidden bg-[var(--spark-bg)]">
 
-        {((loading && !files) || isArchitectingRemote) && (
-          <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#0A0C10]/80 backdrop-blur-xl animate-in fade-in duration-700">
-            <div className="relative mb-10">
-              <div className="absolute inset-0 rounded-full bg-blue-600/20 blur-[80px] animate-[pulse_3s_ease-in-out_infinite] scale-[2]"></div>
-              <div className="absolute inset-0 rounded-full bg-cyan-400/20 blur-[40px] animate-[pulse_2s_ease-in-out_infinite] scale-[1.5]"></div>
-              <div className="relative p-6 bg-[#13151A] border border-gray-800 rounded-full shadow-[0_0_50px_rgba(37,99,235,0.2)] animate-in zoom-in-50 duration-700">
-                <Loader2 className="w-14 h-14 text-blue-500 animate-spin" />
-              </div>
-            </div>
-            <h2 className="text-2xl font-extrabold text-white mb-2 tracking-tight animate-in slide-in-from-bottom-4 duration-500 delay-100 fill-mode-both">Architecting Project</h2>
-            <p className="text-gray-400 text-sm mb-8 font-medium tracking-wide animate-in slide-in-from-bottom-4 duration-500 delay-200 fill-mode-both">Analyzing context and building neural vectors...</p>
+        {((loading && !files && agentMode !== "ask" && agentMode !== "plan") ||
+          isArchitectingRemote) && (
+          <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[rgba(14,16,20,0.88)] backdrop-blur-sm spark-anim-fade">
+            <Loader2 className="w-8 h-8 text-[var(--spark-accent)] animate-spin mb-6" />
+            <h2 className="spark-display text-xl font-bold text-[var(--spark-text)] mb-2 tracking-tight">Building project</h2>
+            <p className="text-[var(--spark-text-muted)] text-sm mb-8">Agents are planning and writing files…</p>
             {abortController && (
-              <button onClick={handleStopGeneration} className="px-6 py-2.5 bg-gray-900 border border-gray-800 text-gray-300 hover:bg-red-500/10 hover:border-red-500/30 hover:text-red-400 rounded-xl text-sm font-semibold transition-all duration-300 flex items-center gap-2 hover:scale-105 active:scale-95 animate-in fade-in duration-500 delay-300 fill-mode-both shadow-lg">
-                <Square size={14} className="fill-current" /> Cancel Build
+              <button onClick={handleStopGeneration} className="px-5 py-2 bg-[var(--spark-bg-elevated)] border border-[var(--spark-border)] text-[var(--spark-text-muted)] hover:text-[var(--spark-danger)] hover:border-[var(--spark-danger)] rounded-lg text-sm font-medium transition-colors flex items-center gap-2">
+                <Square size={14} className="fill-current" /> Cancel
               </button>
             )}
           </div>
         )}
 
         {(isUpdating || isRefactoringRemote) && (
-          <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#0A0C10]/80 backdrop-blur-xl animate-in fade-in duration-700">
-            <div className="relative mb-10">
-              <div className="absolute inset-0 rounded-full bg-purple-600/20 blur-[80px] animate-[pulse_3s_ease-in-out_infinite] scale-[2]"></div>
-              <div className="absolute inset-0 rounded-full bg-blue-400/20 blur-[40px] animate-[pulse_2s_ease-in-out_infinite] scale-[1.5]"></div>
-              <div className="relative p-6 bg-[#13151A] border border-gray-800 rounded-full shadow-[0_0_50px_rgba(168,85,247,0.2)] animate-in zoom-in-50 duration-700">
-                <Loader2 className="w-14 h-14 text-purple-400 animate-spin" />
-              </div>
-            </div>
-            <h2 className="text-2xl font-extrabold text-white mb-2 tracking-tight animate-in slide-in-from-bottom-4 duration-500 delay-100 fill-mode-both">Refactoring Codebase</h2>
-            <p className="text-gray-400 text-sm mb-8 font-medium tracking-wide animate-in slide-in-from-bottom-4 duration-500 delay-200 fill-mode-both">Analyzing context and injecting updates...</p>
+          <div className="absolute inset-0 z-50 flex flex-col items-center justify-center bg-[rgba(14,16,20,0.88)] backdrop-blur-sm spark-anim-fade">
+            <Loader2 className="w-8 h-8 text-[var(--spark-accent)] animate-spin mb-6" />
+            <h2 className="spark-display text-xl font-bold text-[var(--spark-text)] mb-2 tracking-tight">Updating project</h2>
+            <p className="text-[var(--spark-text-muted)] text-sm mb-8">Applying targeted changes…</p>
             {abortController && (
-              <button onClick={handleStopGeneration} className="px-6 py-2.5 bg-gray-900 border border-gray-800 text-gray-300 hover:bg-red-500/10 hover:border-red-500/30 hover:text-red-400 rounded-xl text-sm font-semibold transition-all duration-300 flex items-center gap-2 hover:scale-105 active:scale-95 animate-in fade-in duration-500 delay-300 fill-mode-both shadow-lg">
-                <Square size={14} className="fill-current" /> Cancel Refactor
+              <button onClick={handleStopGeneration} className="px-5 py-2 bg-[var(--spark-bg-elevated)] border border-[var(--spark-border)] text-[var(--spark-text-muted)] hover:text-[var(--spark-danger)] hover:border-[var(--spark-danger)] rounded-lg text-sm font-medium transition-colors flex items-center gap-2">
+                <Square size={14} className="fill-current" /> Cancel
               </button>
             )}
           </div>
@@ -3033,60 +4469,225 @@ child.stderr.on('data', data => {
 
         {files && previewKey > 0 ? (
           <>
-            <div className="flex items-center bg-[#0A0C10] border-b border-gray-800/80 px-4 py-2.5 shrink-0 justify-between z-10 shadow-sm animate-in fade-in duration-500">
-              <div className="flex items-center bg-gray-900/80 rounded-lg p-1 border border-gray-800/50 shadow-inner">
+            <SparkIdeMenuBar
+              onAction={handleIdeMenuAction}
+              canBack={navIndex > 0}
+              canForward={navIndex >= 0 && navIndex < navHistory.length - 1}
+              explorerOpen={explorerOpen}
+              onToggleExplorer={() => setExplorerOpen((v) => !v)}
+            />
+
+            <div className="flex items-center bg-[var(--spark-bg-panel)] border-b border-[var(--spark-border-soft)] px-3 py-2 shrink-0 justify-between z-10">
+              <div className="flex items-center rounded-md p-0.5 border border-[var(--spark-border-soft)] bg-black/20">
                 <button 
                   onClick={() => setActiveView('code')}
-                  className={`flex items-center gap-2 px-4 py-1 text-[13px] font-semibold rounded-md transition-all duration-200 ${activeView === 'code' ? 'bg-[#1E293B] text-blue-400 shadow-md border border-blue-500/20' : 'text-gray-500 hover:text-gray-300 hover:bg-gray-800/50'}`}
+                  className={`flex items-center gap-1.5 px-3 py-1 text-[12px] font-medium rounded transition-colors ${activeView === 'code' ? 'bg-white/[0.08] text-[var(--spark-text)]' : 'text-[var(--spark-text-muted)] hover:text-[var(--spark-text)]'}`}
                 >
-                  <Code className="w-4 h-4" /> Code
+                  <Code className="w-3.5 h-3.5" /> Editor
                 </button>
                 <button 
                   onClick={() => setActiveView('preview')}
-                  className={`flex items-center gap-2 px-4 py-1 text-[13px] font-semibold rounded-md transition-all duration-200 ${activeView === 'preview' ? 'bg-[#1E293B] text-blue-400 shadow-md border border-blue-500/20' : 'text-gray-500 hover:text-gray-300 hover:bg-gray-800/50'}`}
+                  className={`flex items-center gap-1.5 px-3 py-1 text-[12px] font-medium rounded transition-colors ${activeView === 'preview' ? 'bg-white/[0.08] text-[var(--spark-text)]' : 'text-[var(--spark-text-muted)] hover:text-[var(--spark-text)]'}`}
                 >
-                  <Eye className="w-4 h-4" /> Preview
+                  <Eye className="w-3.5 h-3.5" /> Preview
                 </button>
               </div>
 
-              <div className="flex items-center gap-2">
-
+              <div className="flex items-center gap-1">
                 {isOwner && (
                   <button
                     onClick={() => setIsShareModalOpen(true)}
-                    className="flex items-center gap-2 px-3 py-1.5 text-xs font-bold text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-all duration-200 hover:scale-105 active:scale-95"
+                    className="inline-flex items-center gap-1.5 px-2.5 h-7 text-[11px] font-medium text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-white/[0.06] rounded-md transition-colors"
+                    title="Share"
                   >
-                    <Share2 className="w-4 h-4" /> Share
+                    <Share2 className="w-3.5 h-3.5" /> Share
                   </button>
                 )}
 
                 {!isReadOnly && (
                   <button
                     onClick={() => setIsGithubModalOpen(true)}
-                    className="flex items-center gap-2 px-3 py-1.5 text-xs font-bold text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-all duration-200 hover:scale-105 active:scale-95"
+                    className="inline-flex items-center gap-1.5 px-2.5 h-7 text-[11px] font-medium text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-white/[0.06] rounded-md transition-colors"
+                    title="Export to GitHub"
                   >
-                    <Github className="w-4 h-4" /> Export
+                    <Github className="w-3.5 h-3.5" /> Export
                   </button>
                 )}
 
-                <div className="h-4 w-[1px] bg-gray-800 mx-1"></div>
+                <button
+                  type="button"
+                  onClick={() => setIsDebugOpen(true)}
+                  disabled={!files || isReadOnly || loading || isUpdating || isStreaming}
+                  className="inline-flex items-center gap-1.5 px-2.5 h-7 text-[11px] font-medium text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-white/[0.06] rounded-md transition-colors disabled:opacity-35"
+                  title="Review / Debug from findings"
+                >
+                  <Bug className="w-3.5 h-3.5" /> Review
+                </button>
 
-                <button onClick={() => setIsFullscreen(!isFullscreen)} className="flex items-center gap-2 px-3 py-1.5 text-xs font-bold text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-all duration-200 hover:scale-105 active:scale-95">
-                  {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+                {(loading || isUpdating || isStreaming) && (
+                  <button
+                    type="button"
+                    onClick={handleStopGeneration}
+                    className="inline-flex items-center gap-1.5 px-2.5 h-7 text-[11px] font-medium text-[var(--spark-text)] bg-white/[0.08] hover:bg-white/[0.12] rounded-md transition-colors"
+                    title="Stop generation"
+                  >
+                    <Square className="w-3 h-3 fill-current" /> Stop
+                  </button>
+                )}
+
+                <div className="h-4 w-px bg-[var(--spark-border)] mx-0.5" />
+
+                <button
+                  type="button"
+                  onClick={() => setExplorerOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 h-7 rounded-md text-[11px] font-medium transition-colors ${
+                    explorerOpen
+                      ? "px-1.5 w-7 justify-center text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-white/[0.06]"
+                      : "px-2.5 text-[var(--spark-text)] bg-[var(--spark-accent)]/15 hover:bg-[var(--spark-accent)]/25 border border-[var(--spark-accent)]/30"
+                  }`}
+                  title={explorerOpen ? "Hide explorer" : "Show explorer"}
+                  aria-pressed={explorerOpen}
+                >
+                  {explorerOpen ? (
+                    <PanelLeftClose className="w-3.5 h-3.5" />
+                  ) : (
+                    <>
+                      <PanelLeft className="w-3.5 h-3.5" />
+                      Explorer
+                    </>
+                  )}
                 </button>
-                <button onClick={handleRebootSandbox} className="flex items-center gap-2 px-3 py-1.5 text-xs font-bold text-gray-400 hover:text-white hover:bg-gray-800 rounded-lg transition-all duration-200 hover:scale-105 active:scale-95">
-                  <RefreshCw className="w-4 h-4" /> Restart
+
+                {activeView === "preview" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (previewUrl) {
+                        setPreviewUrl(`${previewUrl.split("?")[0]}?t=${Date.now()}`);
+                      } else {
+                        handleRebootSandbox();
+                      }
+                    }}
+                    className="inline-flex items-center justify-center h-7 w-7 text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-white/[0.06] rounded-md transition-colors"
+                    title="Refresh preview"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (previewUrl) window.open(previewUrl, "_blank", "noopener,noreferrer");
+                    else setActiveView("preview");
+                  }}
+                  className="inline-flex items-center justify-center h-7 w-7 text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-white/[0.06] rounded-md transition-colors"
+                  title="Open preview in new window"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => setIsTerminalOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 h-7 rounded-md text-[11px] font-medium transition-colors ${
+                    isTerminalOpen
+                      ? "px-1.5 w-7 justify-center text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-white/[0.06]"
+                      : "px-2.5 text-[var(--spark-text)] bg-white/[0.08] hover:bg-white/[0.12]"
+                  }`}
+                  title={isTerminalOpen ? "Hide terminal" : "Show terminal"}
+                  aria-pressed={isTerminalOpen}
+                >
+                  <SquareSplitVertical className="w-3.5 h-3.5" />
+                  {!isTerminalOpen && "Terminal"}
+                </button>
+
+                <button
+                  onClick={() => setIsFullscreen(!isFullscreen)}
+                  className="inline-flex items-center justify-center h-7 w-7 text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-white/[0.06] rounded-md transition-colors"
+                  title={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+                >
+                  {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
+                </button>
+
+                <button
+                  onClick={handleRebootSandbox}
+                  className="inline-flex items-center gap-1.5 px-2.5 h-7 text-[11px] font-medium text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-white/[0.06] rounded-md transition-colors"
+                  title="Restart sandbox"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Restart
+                </button>
+
+                {chatCollapsed ? (
+                  <button
+                    type="button"
+                    onClick={() => setChatCollapsed(false)}
+                    className="inline-flex items-center gap-1.5 px-2.5 h-7 text-[11px] font-medium text-[var(--spark-text)] bg-white/[0.08] hover:bg-white/[0.12] rounded-md transition-colors"
+                    title="Open chat"
+                  >
+                    <PanelRightOpen className="w-3.5 h-3.5" /> Chat
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleCloseChatPanel}
+                    className="inline-flex items-center justify-center h-7 w-7 text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-white/[0.06] rounded-md transition-colors"
+                    title={files ? "Close chat panel" : "Back to home"}
+                  >
+                    <PanelRightClose className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
 
-            <div className="flex-1 w-full h-full flex flex-col overflow-hidden relative animate-in fade-in duration-700">
-              <div className="flex-1 w-full min-h-0 bg-[#1e1e1e] flex" key={previewKey}>
-                {activeView === 'code' ? (
-                  <div className="flex w-full h-full bg-[#1e1e1e] animate-in fade-in duration-300">
-                    <FileTree files={files} selectedFile={selectedFile} onSelect={setSelectedFile} />
-                    <div className="flex-1 h-full relative">
-                      {selectedFile && (
+            <div className="flex-1 w-full min-h-0 flex overflow-hidden relative animate-in fade-in duration-700">
+              {/* Explorer — desktop column; mobile overlay drawer */}
+              {explorerOpen && (
+                <>
+                  <button
+                    type="button"
+                    className="md:hidden absolute inset-0 z-30 bg-black/50"
+                    aria-label="Close explorer"
+                    onClick={() => setExplorerOpen(false)}
+                  />
+                  <div className="absolute md:relative z-40 md:z-auto inset-y-0 left-0 w-[min(80vw,220px)] md:w-[220px] shrink-0 flex flex-col border-r border-[var(--spark-border-soft)] bg-[var(--spark-bg-panel)] h-full shadow-xl md:shadow-none">
+                    <div className="px-3 py-2 border-b border-[var(--spark-border-soft)] flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--spark-text-faint)]">
+                        Explorer
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setExplorerOpen(false)}
+                        className="p-1 text-[var(--spark-text-faint)] hover:text-[var(--spark-text)] hover:bg-white/[0.06] rounded transition-colors"
+                        title="Hide explorer"
+                        aria-label="Hide explorer"
+                      >
+                        <PanelLeftClose className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex-1 overflow-y-auto custom-scrollbar py-1">
+                      <FileTree
+                        files={files}
+                        selectedFile={selectedFile}
+                        onSelect={(path) => {
+                          setSelectedFile(path);
+                          setActiveView("code");
+                          if (typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches) {
+                            setExplorerOpen(false);
+                          }
+                        }}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {/* Editor / Preview + Terminal column */}
+              <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+                <div className="flex-1 min-h-0 relative bg-[#1e1e1e]">
+                  {activeView === "code" ? (
+                    <div className="w-full h-full bg-[#1e1e1e]">
+                      {selectedFile ? (
                         <Editor
                           height="100%"
                           theme="vs-dark"
@@ -3108,114 +4709,473 @@ child.stderr.on('data', data => {
                             inlineSuggest: { enabled: true },
                           }}
                         />
+                      ) : (
+                        <div className="h-full flex items-center justify-center text-sm text-[var(--spark-text-faint)]">
+                          Select a file to edit
+                        </div>
                       )}
                     </div>
-                  </div>
-                ) : (
-                  previewUrl ? (
-                    <iframe src={previewUrl} className="w-full h-full border-none" allow="cross-origin-isolated" />
                   ) : (
-                    <div className="flex items-center justify-center h-full text-gray-500 text-sm font-medium animate-pulse">Waiting for WebContainer dev server...</div>
-                  )
-                )}
-              </div>
-              
-              {/* Terminal Panel */}
-              <div 
-                style={{ height: isTerminalOpen ? terminalHeight : 37 }} 
-                className="border-t border-gray-800 bg-[#0B0D11] flex flex-col relative shrink-0 transition-[height] duration-200 ease-out"
-              >
-                {isTerminalOpen && (
-                  <div 
-                    className="absolute top-0 left-0 right-0 h-1.5 cursor-row-resize z-50 hover:bg-blue-500/50"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      const startY = e.clientY;
-                      const startHeight = terminalHeight;
-                      
-                      const handleMouseMove = (moveEvent: MouseEvent) => {
-                        const deltaY = startY - moveEvent.clientY;
-                        setTerminalHeight(Math.max(100, Math.min(window.innerHeight - 150, startHeight + deltaY)));
-                      };
-                      
-                      const handleMouseUp = () => {
-                        document.removeEventListener('mousemove', handleMouseMove);
-                        document.removeEventListener('mouseup', handleMouseUp);
-                        setTimeout(() => fitAddonRef.current?.fit(), 50);
-                      };
-                      
-                      document.addEventListener('mousemove', handleMouseMove);
-                      document.addEventListener('mouseup', handleMouseUp);
-                    }}
-                  />
-                )}
-                <div className="flex items-center justify-between px-4 py-2 border-b border-gray-800/60 bg-[#0a0a0a]">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-gray-400">
-                    <TerminalIcon className="w-3.5 h-3.5" /> Terminal
-                  </div>
-                  <button 
-                    onClick={() => {
-                      setIsTerminalOpen(!isTerminalOpen);
-                      setTimeout(() => fitAddonRef.current?.fit(), 100);
-                    }}
-                    className="text-gray-400 hover:text-white transition-colors hover:bg-gray-800 rounded p-0.5"
-                  >
-                    {isTerminalOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
-                  </button>
+                    <div className="w-full h-full min-h-0 relative bg-[#0A0C10]">
+                      {!activeProfile.webcontainer && files ? (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center p-8 text-center gap-3 bg-[#0B0D11]">
+                          <p className="text-sm text-gray-300 font-semibold">
+                            Preview not available for {activeProfile.label}
+                          </p>
+                          <p className="text-xs text-gray-500 max-w-md whitespace-pre-wrap text-left">
+                            {formatRunGuidance(activeProfile)}
+                          </p>
+                          <p className="text-[11px] text-gray-600">
+                            Open the Code tab to edit files, or run the commands above locally.
+                          </p>
+                        </div>
+                      ) : previewUrl ? (
+                        <iframe
+                          key={`${previewKey}-${previewUrl}`}
+                          src={previewUrl}
+                          title="Spark Preview"
+                          className="absolute inset-0 w-full h-full border-none bg-white"
+                          allow="cross-origin-isolated"
+                        />
+                      ) : (
+                        <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 px-6 text-center">
+                          {wcError ? (
+                            <>
+                              <p className="text-sm text-[var(--spark-danger)] font-medium max-w-md">
+                                {wcError}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={handleRebootSandbox}
+                                className="inline-flex items-center gap-1.5 px-3 h-8 rounded-md text-xs font-medium text-[var(--spark-text)] bg-white/[0.08] hover:bg-white/[0.12] transition-colors"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" /> Restart sandbox
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <Loader2 className="w-5 h-5 text-[var(--spark-accent)] animate-spin" />
+                              <p className="text-gray-400 text-sm font-medium">
+                                {previewStatus === "booting"
+                                  ? "Booting WebContainer…"
+                                  : previewStatus === "installing"
+                                    ? "Installing dependencies (npm install)…"
+                                    : previewStatus === "starting"
+                                      ? "Starting dev server…"
+                                      : "Waiting for WebContainer dev server…"}
+                              </p>
+                              <p className="text-[11px] text-gray-600 max-w-sm">
+                                First boot installs packages then starts the dev server. Watch Terminal for progress — Preview opens automatically when ready.
+                              </p>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
-                <div className={`flex-1 overflow-hidden relative ${!isTerminalOpen ? 'hidden' : ''}`}>
-                  <div ref={terminalContainerRef} className="w-full h-full p-2" />
+
+                {/* Terminal — only under editor/preview */}
+                <div
+                  style={{
+                    height: !isTerminalOpen
+                      ? 35
+                      : terminalMaximized
+                        ? "70%"
+                        : terminalHeight,
+                    maxHeight: !isTerminalOpen
+                      ? 35
+                      : terminalMaximized
+                        ? "70%"
+                        : "42%",
+                  }}
+                  className="border-t border-[var(--spark-border-soft)] bg-[#0B0D11] flex flex-col relative shrink-0 transition-[height] duration-200 ease-out overflow-hidden"
+                >
+                  {isTerminalOpen && !terminalMaximized && (
+                    <div
+                      className="absolute top-0 left-0 right-0 h-1.5 cursor-row-resize z-50 hover:bg-white/20"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        const startY = e.clientY;
+                        const startHeight = terminalHeight;
+
+                        const handleMouseMove = (moveEvent: MouseEvent) => {
+                          const deltaY = startY - moveEvent.clientY;
+                          const maxAllowed = Math.floor(window.innerHeight * 0.45);
+                          setTerminalHeight(Math.max(100, Math.min(maxAllowed, startHeight + deltaY)));
+                        };
+
+                        const handleMouseUp = () => {
+                          document.removeEventListener('mousemove', handleMouseMove);
+                          document.removeEventListener('mouseup', handleMouseUp);
+                          setTimeout(() => fitAddonRef.current?.fit(), 50);
+                        };
+
+                        document.addEventListener('mousemove', handleMouseMove);
+                        document.addEventListener('mouseup', handleMouseUp);
+                      }}
+                    />
+                  )}
+                  <div className="flex items-center justify-between gap-2 px-1.5 h-[35px] shrink-0 border-b border-[var(--spark-border-soft)] bg-[#0a0a0a]">
+                    <div className="flex items-center gap-0.5 min-w-0 overflow-x-auto custom-scrollbar">
+                      {(
+                        [
+                          { id: "problems" as const, label: "Problems" },
+                          { id: "output" as const, label: "Output" },
+                          { id: "debug" as const, label: "Debug Console" },
+                          { id: "terminal" as const, label: "Terminal" },
+                          { id: "ports" as const, label: "Ports" },
+                        ]
+                      ).map((tab) => {
+                        const badge =
+                          tab.id === "problems" && runtimeErrors.length > 0
+                            ? runtimeErrors.length
+                            : tab.id === "ports" && previewUrl
+                              ? 1
+                              : 0;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => {
+                              setIsTerminalOpen(true);
+                              setPanelTab(tab.id);
+                              if (tab.id === "terminal") {
+                                setTimeout(() => fitAddonRef.current?.fit(), 50);
+                              }
+                            }}
+                            className={`px-2.5 py-1 text-[11px] rounded-md whitespace-nowrap transition-colors inline-flex items-center gap-1.5 ${
+                              panelTab === tab.id
+                                ? "bg-white/[0.08] text-[var(--spark-text)]"
+                                : "text-[var(--spark-text-muted)] hover:text-[var(--spark-text)]"
+                            }`}
+                          >
+                            {tab.label}
+                            {badge > 0 && (
+                              <span className="min-w-[14px] h-[14px] px-1 rounded-full bg-white/10 text-[9px] leading-[14px] text-center">
+                                {badge}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <div className="relative">
+                        <button
+                          type="button"
+                          className="inline-flex items-center gap-1 h-6 px-1.5 rounded text-[11px] text-[var(--spark-text-muted)] hover:bg-white/[0.06] hover:text-[var(--spark-text)]"
+                          title="Shell"
+                          onClick={() => {
+                            setShellMenuOpen((v) => !v);
+                            setNewTermMenuOpen(false);
+                            setTerminalMenuOpen(false);
+                          }}
+                        >
+                          <TerminalIcon className="w-3 h-3" />
+                          <span className="spark-mono">{shellLabel}</span>
+                          <ChevronDown className="w-3 h-3 opacity-50" />
+                        </button>
+                        {shellMenuOpen && (
+                          <>
+                            <div className="fixed inset-0 z-40" onClick={() => setShellMenuOpen(false)} />
+                            <div className="absolute right-0 bottom-full mb-1 z-50 w-40 rounded-md border border-white/10 bg-[#1c1c1c] shadow-xl py-1">
+                              <button
+                                type="button"
+                                className="w-full text-left px-3 py-1.5 text-[12px] text-zinc-300 hover:bg-white/[0.06]"
+                                onClick={() => {
+                                  setShellLabel("node");
+                                  setShellMenuOpen(false);
+                                  setPanelTab("terminal");
+                                  void startInteractiveShell({ bootDev: false, clear: true });
+                                }}
+                              >
+                                node (jsh)
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="relative inline-flex">
+                        <button
+                          type="button"
+                          onClick={handleNewTerminal}
+                          className="h-6 w-6 inline-flex items-center justify-center rounded-l text-[var(--spark-text-muted)] hover:bg-white/[0.06] hover:text-[var(--spark-text)]"
+                          title="New Terminal"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewTermMenuOpen((v) => !v);
+                            setShellMenuOpen(false);
+                            setTerminalMenuOpen(false);
+                          }}
+                          className="h-6 w-4 inline-flex items-center justify-center rounded-r text-[var(--spark-text-muted)] hover:bg-white/[0.06] hover:text-[var(--spark-text)] border-l border-white/5"
+                          title="New Terminal options"
+                        >
+                          <ChevronDown className="w-3 h-3" />
+                        </button>
+                        {newTermMenuOpen && (
+                          <>
+                            <div className="fixed inset-0 z-40" onClick={() => setNewTermMenuOpen(false)} />
+                            <div className="absolute right-0 bottom-full mb-1 z-50 w-44 rounded-md border border-white/10 bg-[#1c1c1c] shadow-xl py-1">
+                              <button
+                                type="button"
+                                className="w-full text-left px-3 py-1.5 text-[12px] text-zinc-300 hover:bg-white/[0.06]"
+                                onClick={() => {
+                                  setNewTermMenuOpen(false);
+                                  handleNewTerminal();
+                                }}
+                              >
+                                New Terminal
+                              </button>
+                              <button
+                                type="button"
+                                className="w-full text-left px-3 py-1.5 text-[12px] text-zinc-300 hover:bg-white/[0.06]"
+                                onClick={() => {
+                                  setNewTermMenuOpen(false);
+                                  void startInteractiveShell({ bootDev: true, clear: true });
+                                }}
+                              >
+                                New + npm run dev
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleSplitTerminal}
+                        className="h-6 w-6 inline-flex items-center justify-center rounded text-[var(--spark-text-muted)] hover:bg-white/[0.06] hover:text-[var(--spark-text)]"
+                        title="Split Terminal"
+                      >
+                        <SquareSplitVertical className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleKillTerminal}
+                        className="h-6 w-6 inline-flex items-center justify-center rounded text-[var(--spark-text-muted)] hover:bg-white/[0.06] hover:text-[var(--spark-text)]"
+                        title="Kill Terminal"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTerminalMenuOpen((v) => !v);
+                            setShellMenuOpen(false);
+                            setNewTermMenuOpen(false);
+                          }}
+                          className="h-6 w-6 inline-flex items-center justify-center rounded text-[var(--spark-text-muted)] hover:bg-white/[0.06] hover:text-[var(--spark-text)]"
+                          title="More"
+                        >
+                          <MoreHorizontal className="w-3.5 h-3.5" />
+                        </button>
+                        {terminalMenuOpen && (
+                          <>
+                            <div
+                              className="fixed inset-0 z-40"
+                              onClick={() => setTerminalMenuOpen(false)}
+                            />
+                            <div className="absolute right-0 bottom-full mb-1 z-50 w-44 rounded-md border border-white/10 bg-[#1c1c1c] shadow-xl py-1">
+                              <button
+                                type="button"
+                                onClick={handleClearTerminal}
+                                className="w-full text-left px-3 py-1.5 text-[12px] text-zinc-300 hover:bg-white/[0.06]"
+                              >
+                                Clear Terminal
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTerminalMenuOpen(false);
+                                  setOutputLogs([]);
+                                }}
+                                className="w-full text-left px-3 py-1.5 text-[12px] text-zinc-300 hover:bg-white/[0.06]"
+                              >
+                                Clear Output
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTerminalMenuOpen(false);
+                                  void startInteractiveShell({ bootDev: true, clear: true });
+                                }}
+                                className="w-full text-left px-3 py-1.5 text-[12px] text-zinc-300 hover:bg-white/[0.06]"
+                              >
+                                Restart + npm run dev
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsTerminalOpen(true);
+                          setTerminalMaximized((v) => !v);
+                          setTimeout(() => fitAddonRef.current?.fit(), 100);
+                        }}
+                        className="h-6 w-6 inline-flex items-center justify-center rounded text-[var(--spark-text-muted)] hover:bg-white/[0.06] hover:text-[var(--spark-text)]"
+                        title={terminalMaximized ? "Restore" : "Maximize"}
+                      >
+                        {terminalMaximized ? (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsTerminalOpen(false);
+                          setTerminalMaximized(false);
+                        }}
+                        className="h-6 w-6 inline-flex items-center justify-center rounded text-[var(--spark-text-muted)] hover:bg-white/[0.06] hover:text-[var(--spark-text)]"
+                        title="Close Panel"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className={`flex-1 overflow-hidden relative ${!isTerminalOpen ? "hidden" : ""}`}>
+                    {/* Keep xterm mounted so sessions survive tab switches */}
+                    <div
+                      className={`w-full h-full ${panelTab === "terminal" ? "block" : "hidden"}`}
+                    >
+                      <div ref={terminalContainerRef} className="w-full h-full p-2" />
+                    </div>
+
+                    {panelTab === "problems" && (
+                      <div className="h-full overflow-y-auto p-3 custom-scrollbar spark-mono text-[12px]">
+                        {runtimeErrors.length === 0 ? (
+                          <p className="text-[var(--spark-text-faint)]">No problems detected.</p>
+                        ) : (
+                          <ul className="space-y-2">
+                            {runtimeErrors.map((err, i) => (
+                              <li
+                                key={i}
+                                className="rounded-md border border-white/10 bg-black/20 px-3 py-2 text-amber-200/90 whitespace-pre-wrap"
+                              >
+                                {err}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+
+                    {panelTab === "output" && (
+                      <div className="h-full overflow-y-auto p-3 custom-scrollbar spark-mono text-[12px] text-[var(--spark-text-muted)]">
+                        {outputLogs.length === 0 ? (
+                          <p className="text-[var(--spark-text-faint)]">No output yet.</p>
+                        ) : (
+                          outputLogs.map((line, i) => (
+                            <div key={i} className="leading-5">
+                              {line}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
+
+                    {panelTab === "debug" && (
+                      <div className="h-full overflow-y-auto p-3 custom-scrollbar text-[12px] text-[var(--spark-text-muted)]">
+                        <p className="mb-2 text-[var(--spark-text-faint)]">
+                          Debug Console shows runtime/compile issues captured from preview.
+                        </p>
+                        {runtimeErrors.length === 0 ? (
+                          <p className="spark-mono text-[var(--spark-text-faint)]">No debug events.</p>
+                        ) : (
+                          <pre className="spark-mono whitespace-pre-wrap text-amber-100/80">
+                            {runtimeErrors[runtimeErrors.length - 1]}
+                          </pre>
+                        )}
+                      </div>
+                    )}
+
+                    {panelTab === "ports" && (
+                      <div className="h-full overflow-y-auto p-3 custom-scrollbar text-[12px]">
+                        {!previewUrl ? (
+                          <p className="text-[var(--spark-text-faint)]">No forwarded ports yet.</p>
+                        ) : (
+                          <div className="rounded-md border border-white/10 bg-black/20 px-3 py-2 flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-[var(--spark-text)] font-medium">Preview</div>
+                              <div className="spark-mono text-[var(--spark-text-muted)] truncate">
+                                {previewUrl}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="shrink-0 px-2.5 py-1 rounded-md bg-white/[0.08] text-[var(--spark-text)] hover:bg-white/[0.12] text-[11px]"
+                              onClick={() => {
+                                setActiveView("preview");
+                              }}
+                            >
+                              Open
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
           </>
-        ) : (!loading && !files && !isArchitectingRemote && !isRefactoringRemote) && (
-          <div className="h-full flex flex-col items-center justify-center gap-6 animate-in fade-in zoom-in-95 duration-700 select-none relative w-full">
-
-            {/* Deep Background Ambient Glow */}
-            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-              <div className="w-[600px] h-[600px] bg-blue-600/5 rounded-full blur-[120px]"></div>
-            </div>
-
-            {/* Logo */}
-            <div className="relative flex justify-center items-center z-10">
-              <div className="w-44 h-44 relative flex items-center justify-center">
-                <img src="/logo.jpg?v=hq" alt="Spark AI" className="w-full h-full object-cover mix-blend-screen drop-shadow-[0_0_30px_rgba(59,130,246,0.2)]" />
-              </div>
-            </div>
-
-            {/* Typography */}
-            <div className="text-center space-y-3 relative z-10 max-w-md px-4 mt-2">
-              <h2 className="text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-b from-white to-gray-400 tracking-tight">
-                Build the Future
-              </h2>
-            </div>
-
-            {/* Quick-Start Action Pills */}
-            <div className="flex flex-wrap justify-center gap-3 mt-4 relative z-10 max-w-2xl px-4">
-              {[
-                { icon: '⚡', text: 'Build a SaaS Landing Page' },
-                { icon: '📦', text: 'Create a React Dashboard' },
-                { icon: '🎨', text: 'Design a Glassmorphism UI' },
-                { icon: '🚀', text: 'Develop a Next.js Blog' }
-              ].map((item, i) => (
-                <button
-                  key={i}
-                  onClick={() => {
-                    setInputPrompt("");
-                    handleGenerate({ overridePrompt: item.text, forceCreate: true, skipWarning: true });
-                  }}
-                  className="flex items-center gap-2 px-4 py-2.5 rounded-full border border-gray-800 bg-gray-900/40 text-[13px] font-medium text-gray-300 hover:text-white hover:border-blue-500/50 hover:bg-blue-500/10 transition-all backdrop-blur-md shadow-sm hover:shadow-[0_0_15px_rgba(59,130,246,0.15)] active:scale-95 group"
-                >
-                  <span className="opacity-70 group-hover:opacity-100 transition-opacity">{item.icon}</span>
-                  {item.text}
-                </button>
-              ))}
-            </div>
-
+        ) : (
+          <div className="h-full flex flex-col items-center justify-center relative gap-4 px-6 text-center">
+            <div className="spark-atmosphere absolute inset-0" />
+            {(loading || isStreaming || isArchitectingRemote) && !files ? (
+              <>
+                <Loader2 className="relative z-10 w-7 h-7 text-[var(--spark-accent)] animate-spin" />
+                <p className="relative z-10 text-sm text-[var(--spark-text-muted)]">
+                  Building project…
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="relative z-10 text-sm text-[var(--spark-text-muted)] max-w-sm">
+                  {messages.length > 0
+                    ? "No project files yet. Continue the run from chat, or go back home."
+                    : "Start a prompt in chat to build a project."}
+                </p>
+                <div className="relative z-10 flex items-center gap-2">
+                  {continueState && (
+                    <button
+                      type="button"
+                      onClick={handleContinueGeneration}
+                      className="inline-flex items-center gap-1.5 px-3 h-8 rounded-md text-xs font-medium text-[var(--spark-bg)] bg-[var(--spark-accent)] hover:opacity-90 transition-opacity"
+                    >
+                      Continue
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDevelopNew}
+                    className="inline-flex items-center gap-1.5 px-3 h-8 rounded-md text-xs font-medium text-[var(--spark-text)] bg-white/[0.08] hover:bg-white/[0.12] transition-colors"
+                  >
+                    Back to home
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         )}
       </div>
+      )}
 
     </div>
   );
@@ -3223,7 +5183,7 @@ child.stderr.on('data', data => {
 
 export default function Home() {
   return (
-    <Suspense fallback={<div className="flex h-screen bg-[#0E1117] items-center justify-center"><Loader2 className="w-10 h-10 text-blue-500 animate-spin" /></div>}>
+    <Suspense fallback={<div className="spark-shell flex h-screen items-center justify-center"><Loader2 className="w-7 h-7 text-[var(--spark-accent)] animate-spin" /></div>}>
       <HomeContent />
     </Suspense>
   );

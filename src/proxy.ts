@@ -4,7 +4,9 @@ import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 const isPublicRoute = createRouteMatcher(["/", "/api/(.*)"]);
 
 export default clerkMiddleware(async (auth, req) => {
-  console.log("====== PROXY MIDDLEWARE HIT ======", req.url);
+  if (process.env.NODE_ENV === "development" && process.env.DEBUG_PROXY === "1") {
+    console.log("[proxy]", req.nextUrl.pathname);
+  }
   if (!isPublicRoute(req)) {
     await auth.protect();
   }

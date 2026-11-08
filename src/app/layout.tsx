@@ -1,26 +1,42 @@
 import type { Metadata } from "next";
-import { Space_Grotesk } from "next/font/google"; 
+import { Syne, Figtree, IBM_Plex_Mono } from "next/font/google";
 import { ClerkProvider } from "@clerk/nextjs";
 import { Analytics } from "@vercel/analytics/next";
-import "./globals.css"; 
+import { sparkClerkAppearance } from "@/lib/clerkAppearance";
+import "./globals.css";
 
-const spaceGrotesk = Space_Grotesk({ subsets: ["latin"] });
+const display = Syne({
+  subsets: ["latin"],
+  variable: "--font-display",
+  weight: ["600", "700", "800"],
+});
+
+const body = Figtree({
+  subsets: ["latin"],
+  variable: "--font-body",
+  weight: ["400", "500", "600", "700"],
+});
+
+const mono = IBM_Plex_Mono({
+  subsets: ["latin"],
+  variable: "--font-mono",
+  weight: ["400", "500"],
+});
 
 export const metadata: Metadata = {
   title: "Spark AI",
-  description: "AI App Generator",
+  description: "Build, preview, and iterate on apps in the browser.",
 };
 
 export default function RootLayout({
-  children, 
+  children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
   return (
-    <ClerkProvider>
-      <html lang="en">
-        {/* 3. We apply it to the body here */}
-        <body className={spaceGrotesk.className}>
+    <ClerkProvider appearance={sparkClerkAppearance}>
+      <html lang="en" className={`${display.variable} ${body.variable} ${mono.variable}`}>
+        <body className={`${body.className} spark-shell antialiased`}>
           {children}
           <Analytics />
         </body>
