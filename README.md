@@ -1,91 +1,226 @@
 # Spark AI
 
-Browser IDE for building full apps with **chat**, **Monaco editor**, **terminal**, and **WebContainer preview** — without leaving the tab.
+**Spark AI** is a browser-based IDE for building software with AI agents.  
+You prompt in chat; Spark plans, writes project files, opens them in Monaco, runs a terminal, and (for supported JS stacks) boots a live preview inside [WebContainers](https://webcontainers.io/).
+
+It is built as a **Next.js** app with **Clerk** auth, **MongoDB** history, and a multi-agent generate pipeline.
 
 ---
 
-## What it does
+## Table of contents
 
-Spark turns a prompt into a runnable project:
+1. [Highlights](#highlights)
+2. [Who it is for](#who-it-is-for)
+3. [Product flow](#product-flow)
+4. [Agent modes](#agent-modes)
+5. [Workspace layout](#workspace-layout)
+6. [Stack support](#stack-support)
+7. [Architecture](#architecture)
+8. [Generate pipeline](#generate-pipeline)
+9. [Preview / WebContainer](#preview--webcontainer)
+10. [API surface](#api-surface)
+11. [Getting started](#getting-started)
+12. [Scripts and tests](#scripts-and-tests)
+13. [Project structure](#project-structure)
+14. [Safety and constraints](#safety-and-constraints)
 
-1. You describe an app (or paste a review / error).
-2. Agents plan and write files.
-3. The sandbox installs deps and starts a preview.
-4. You edit, iterate, Fix with AI, or Debug from findings.
+---
 
-Supports stack presets (**Next.js**, **React Vite**, **Vue**, **Angular**, **Vanilla**) plus **Auto** detect and **custom** stacks (Python/Go/etc. as code + run guidance).
+## Highlights
+
+- **Chat-to-app:** describe a product; agents emit file XML that Spark applies into the workspace.
+- **IDE shell:** explorer + Monaco editor + preview + xterm terminal + right chat rail.
+- **Modes:** Auto, Plan, Ask, Agent, Multitask, Debug / Fix.
+- **Closed loop:** runtime errors can feed **Fix with AI**; pasted reviews drive **Debug**.
+- **History:** save, pin, trash, share, and invite collaborators.
+- **Admin:** Hive rules and admin tooling for operators.
+
+---
+
+## Who it is for
+
+| Audience | Why Spark helps |
+| --- | --- |
+| Indie builders | Scaffold a SaaS landing page or dashboard in one session |
+| Students | Learn full-stack file layout with an editable preview |
+| Teams | Share a project link; iterate in the same browser IDE |
+
+Spark stays a **browser IDE shell**. It does not replace a full desktop IDE or a remote cloud agent host.
 
 ---
 
 ## Product flow
 
+End-to-end path from prompt to preview:
+
 ```mermaid
 flowchart TD
-  A[Home prompt / chat] --> B{Agent mode}
-  B -->|Ask| C[Read-only answer]
-  B -->|Plan| D[Architecture plot]
-  D -->|Accept and build| E[Build pipeline]
-  B -->|Agent / Auto / Multitask| E
-  B -->|Debug / Fix| F[Surgical patches]
-  E --> G[Sanitize + write files]
-  F --> G
-  G --> H[WebContainer mount]
-  H --> I[npm install + npm run dev]
-  I --> J[Preview iframe]
-  J -->|Runtime errors| F
-  G --> K[Monaco editor + explorer]
-  H --> L[xterm terminal]
+  startNode["Home or chat prompt"] --> modeNode{"Pick agent mode"}
+  modeNode -->|"Ask"| askNode["Read-only answer"]
+  modeNode -->|"Plan"| planNode["Architecture plot"]
+  planNode -->|"Accept and build"| buildNode["Build pipeline"]
+  modeNode -->|"Agent Auto Multitask"| buildNode
+  modeNode -->|"Debug or Fix"| patchNode["Surgical patches"]
+  buildNode --> filesNode["Sanitize and write files"]
+  patchNode --> filesNode
+  filesNode --> editorNode["Explorer and Monaco"]
+  filesNode --> mountNode["WebContainer mount"]
+  mountNode --> installNode["npm install"]
+  installNode --> devNode["npm run dev"]
+  devNode --> previewNode["Preview iframe"]
+  mountNode --> termNode["xterm terminal"]
+  previewNode -->|"Runtime errors"| patchNode
 ```
 
-### User journey
+### Step-by-step journey
 
-| Step | What you see | What happens |
+1. **Sign in** with Clerk (or continue as guest where enabled).
+2. **Compose a prompt** on the home screen — pick stack (Auto / preset / custom) and mode.
+3. **Generate** — chat shows a step timeline (Thinking → Router → Planner → specialists).
+4. **Workspace opens** when files exist: explorer, editor/preview, terminal, chat.
+5. **Sandbox boots** for WebContainer stacks: install → dev server → preview URL.
+6. **Iterate** with follow-ups, Continue after stop, Fix with AI, or Debug from a review.
+7. **Share / export** via invite, public link, or GitHub export when configured.
+
+### Stop / empty project behavior
+
+If you stop a run **before any files** are written and close chat, Spark returns to the **home** screen instead of a blank “Workspace ready” pane.
+
+---
+
+## Agent modes
+
+| Mode | Writes files? | Behavior |
 | --- | --- | --- |
-| 1. Sign in | Clerk auth | Session + cloud history |
-| 2. Prompt | Home composer | Mode: Auto / Plan / Ask / Agent · stack picker |
-| 3. Generate | Chat timeline + “Building…” | Router → Planner → specialists → file XML |
-| 4. Workspace | Explorer \| Editor/Preview \| Chat | Files mount; terminal boots WC |
-| 5. Preview | iframe | `server-ready` → live URL |
-| 6. Iterate | Follow-ups, Fix with AI, Debug | Diffs applied; optional remount |
-| 7. Share / Export | Share modal · GitHub export | Collaborators / public link |
+| **Auto** | Depends | Infers Ask vs Plan vs Agent from the prompt text |
+| **Plan** | No | Emits an architecture plot; **Accept & build** runs the implement path |
+| **Ask** | No | Explains the codebase / idea in Markdown only |
+| **Agent** | Yes | Full create or update pipeline |
+| **Multitask** | Yes | Backend specialist, then frontend (ordered for API contracts) |
+| **Debug** | Yes | Surgical patches from structured/review findings |
+| **Fix** | Yes | Patches from runtime / compile errors |
 
-### Agent modes
+---
 
-| Mode | Behavior |
+## Workspace layout
+
+```text
++------------------+---------------------------+------------------+
+| Explorer         | Editor  |  Preview        | Chat             |
+| file tree        | Monaco  |  iframe         | timeline         |
+|                  |---------+-----------------| Continue / Fix   |
+|                  | Terminal (xterm)          | composer         |
++------------------+---------------------------+------------------+
+```
+
+**Chrome / menus**
+
+- IDE menu bar: File → Help (new file, save, share, explorer, terminal, about, …)
+- Toolbar: Editor / Preview, Share, Export, Review, Restart sandbox, panel toggles
+- Chat: history, trash, settings, mode + stack chips, attachments, voice affordances
+
+---
+
+## Stack support
+
+### WebContainer presets (in-browser preview)
+
+| Preset | Typical boot |
 | --- | --- |
-| **Auto** | Routes to Ask, Plan, or Agent from the prompt |
-| **Plan** | Architecture only — no files until Accept & build |
-| **Ask** | Read-only Q&A over the project |
-| **Agent** | Full build / update pipeline |
-| **Multitask** | Backend then frontend specialists |
-| **Debug / Fix** | Targeted patches from review text or runtime errors |
+| Next.js | `next dev --hostname 0.0.0.0` + Babel fallback |
+| React (Vite) | Vite on `0.0.0.0:5173` |
+| Vue (Vite) | Vite + Vue plugin |
+| Angular | `ng serve` on `0.0.0.0` |
+| Vanilla (Vite) | Vite static/TS app |
+
+### Custom / Auto non-JS
+
+Profiles for Python, Go, Rust, Java, PHP, etc. open in the **editor** with **run guidance** in the terminal panel. Spark does **not** fake them as Next.js inside WebContainer.
+
+**Auto** detects stack from the prompt and from loaded files when they disagree with the dropdown.
 
 ---
 
 ## Architecture
 
+```text
+Browser
+  page.tsx          IDE state, WC boot, chat, Monaco, xterm
+  components/       SparkIdeMenuBar, run timeline UI
+       |
+       | fetch stream
+       v
+Next.js API
+  /api/generate     multi-agent pipeline
+  /api/history/*    save / load / share / invite
+  /api/rules/*      Hive rules
+  /api/admin/*      operator tools
+       |
+       +--> MongoDB (ChatHistory, GlobalRule)
+       +--> Clerk (auth)
+       +--> Pusher (live share typing / refresh)
+       +--> AI providers (Gemini / OpenAI wrappers)
+
+WebContainer (client)
+  mount file tree --> npm install --> npm run dev --> preview URL
 ```
-src/
-  app/                 Next.js App Router (IDE page, APIs, admin)
-  components/          SparkIdeMenuBar, run timeline UI
-  lib/
-    agents/            Router, planner, BE/FE, orchestrator, pipeline
-    projectProfile.ts  Auto / preset / custom stack profiles
-    sanitizeFiles.ts   Make LLM output bootable in WebContainer
-    webcontainerFs.ts  Mount / snapshot / diff helpers
-    rateLimit.ts       API rate limits
-    requireAdmin.ts    Admin guards
-  models/              Mongo ChatHistory, GlobalRule
-scripts/               Smoke tests for generate + phases
-```
 
-**Runtime**
+---
 
-- **Host app:** Next.js + Clerk + MongoDB + Pusher  
-- **Preview sandbox:** `@webcontainer/api` (Node/JS stacks)  
-- **Editor / terminal:** Monaco + xterm  
+## Generate pipeline
 
-**Non-JS stacks** stay in the editor with local run commands (no fake WC boot as Next.js).
+Typical **Agent / create** path inside `src/lib/agents/pipeline.ts`:
+
+1. **Thinking** preamble (intent, stack, risks, steps)
+2. **Auto route** (if mode is Auto) → Ask / Plan / Agent
+3. **Ask** short-circuit → Markdown only  
+   **or Plan** → plot Markdown, stop  
+   **or continue**
+4. **Router** — conversation / frontend / backend / fullstack
+5. **Planner** — architecture plot (stack, files, run commands)
+6. **Specialists** — backend and/or frontend code as file XML  
+   (updates may use the **tool orchestrator** for smaller edits)
+7. **Reviewer** — checklist / quality pass when applicable
+8. Client **parses** `<FILE_START>` / `<DELETE>`, **sanitizes**, applies to state + WC
+
+**Fix / Debug** skip big rebuilds: findings or runtime errors drive minimal patches.
+
+---
+
+## Preview / WebContainer
+
+1. Resolve **project profile** (preset / custom / files on disk).
+2. If `webcontainer`, rebuild a safe `package.json` and mount the tree.
+3. `npm install --no-audit --no-fund` (skipped when package.json unchanged).
+4. `npm run dev` via `spawn` (does not depend on xterm being ready).
+5. Listen for `server-ready` / `port` → set iframe `src`.
+6. Status UI: Booting → Installing → Starting → Ready (or error + Restart).
+
+**Reliability notes**
+
+- Native SWC cannot load in WC → Spark injects `.babelrc` with `next/babel`.
+- Dev servers bind **0.0.0.0** so the preview bridge can attach.
+- Packages that need native addons (`mongodb`, `sharp`, …) are stripped for the sandbox.
+
+---
+
+## API surface
+
+| Route | Purpose |
+| --- | --- |
+| `POST /api/generate` | Streaming agent run (modes, fix, debug, plot seed) |
+| `POST /api/enhance` | Rewrite / expand the user prompt |
+| `POST /api/copilot` | Lightweight inline assistance |
+| `POST /api/history/save` | Persist owned session fields (incl. stackMode) |
+| `GET /api/history/load` | Load user / shared history |
+| `POST /api/history/share` | Sharing flags |
+| `POST /api/history/invite` | Collaborator invite |
+| `POST /api/rules` / `add` | List / propose Hive rules |
+| `/api/admin/*` | Admin auth + operator chat |
+| `/api/share/*` | Shared project check / typing presence |
+| `POST /api/export/github` | Push export when token configured |
+
+Rate limiting applies on generate-related routes.
 
 ---
 
@@ -100,67 +235,70 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
-### Environment
-
-Create a local `.env` (never commit it):
-
-```env
-# Clerk
-NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=
-CLERK_SECRET_KEY=
-
-# MongoDB
-MONGODB_URI=
-
-# AI providers (as used by your deployment)
-GOOGLE_GENERATIVE_AI_API_KEY=
-# OPENAI_API_KEY=
-
-# Pusher (optional live share)
-PUSHER_APP_ID=
-PUSHER_KEY=
-PUSHER_SECRET=
-PUSHER_CLUSTER=
-NEXT_PUBLIC_PUSHER_KEY=
-NEXT_PUBLIC_PUSHER_CLUSTER=
-```
-
-WebContainer needs COOP/COEP headers (already set in `next.config`).
+Configure local secrets in a **`.env`** file (Clerk, MongoDB, AI keys, optional Pusher).  
+Never commit `.env` — it is gitignored.
 
 ---
 
-## Scripts
+## Scripts and tests
 
 | Command | Description |
 | --- | --- |
-| `npm run dev` | Local Next.js |
+| `npm run dev` | Next.js development server |
 | `npm run build` | Production build |
 | `npm start` | Serve production build |
 | `npm test` | Vitest unit tests |
 | `npm run lint` | ESLint |
 
-Smoke helpers live under `scripts/` (`smoke-phase12.mjs`, `smoke-phase34.mjs`, `smoke-generate.mjs`).
+Additional smoke scripts under `scripts/`:
+
+- `smoke-phase12.mjs` — early phase checks  
+- `smoke-phase34.mjs` — later agent-phase checks  
+- `smoke-generate.mjs` — generate stream smoke  
+- `deep-test.mjs` — broader API checks  
 
 ---
 
-## Key API routes
+## Project structure
 
-| Route | Role |
-| --- | --- |
-| `POST /api/generate` | Main agent stream (create / fix / debug / modes) |
-| `POST /api/enhance` | Prompt enhancement |
-| `POST /api/copilot` | Inline copilot |
-| `/api/history/*` | Load / save / share / invite |
-| `/api/rules/*` | Hive / global rules |
-| `/api/admin/*` | Admin chat + auth |
+```text
+Spark-AI/
+├── README.md
+├── package.json
+├── vitest.config.ts
+├── next.config.ts          # COOP/COEP for WebContainer
+├── scripts/                # smoke and deep tests
+└── src/
+    ├── app/
+    │   ├── page.tsx        # main IDE
+    │   ├── layout.tsx
+    │   ├── globals.css
+    │   ├── admin/          # admin UI
+    │   └── api/            # generate, history, rules, share, …
+    ├── components/
+    │   ├── SparkIdeMenuBar.tsx
+    │   └── sparkRunUi.tsx
+    ├── lib/
+    │   ├── agents/         # pipeline, router, planner, tools, …
+    │   ├── projectProfile.ts
+    │   ├── sanitizeFiles.ts
+    │   ├── streamParser.ts
+    │   ├── webcontainerFs.ts
+    │   ├── rateLimit.ts
+    │   ├── requireAdmin.ts
+    │   └── clerkAppearance.ts
+    └── models/             # ChatHistory, GlobalRule
+```
 
 ---
 
-## Preview notes (WebContainer)
+## Safety and constraints
 
-- Next.js boots with Babel (`.babelrc`) because native SWC is blocked in WC.
-- Dev server binds `0.0.0.0` so `server-ready` can fire.
-- Native-only packages (`mongodb`, `sharp`, …) are stripped for the sandbox.
+- **Browser sandbox:** WebContainer is JS/Node-centric; not every language runs in-preview.
+- **Surgical edits:** Debug/Fix prefer small diffs over full regenerations.
+- **History whitelist:** save API only accepts owned fields (no client-controlled collaborators overwrite).
+- **Admin:** privileged chat routes require admin checks.
+- **Branding:** product UI uses Spark naming; avoid third-party IDE brand names in user-facing copy.
 
 ---
 
