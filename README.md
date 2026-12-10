@@ -143,26 +143,46 @@ Profiles for Python, Go, Rust, Java, PHP, etc. open in the **editor** with **run
 
 ## Architecture
 
-```text
-Browser
-  page.tsx          IDE state, WC boot, chat, Monaco, xterm
-  components/       SparkIdeMenuBar, run timeline UI
-       |
-       | fetch stream
-       v
-Next.js API
-  /api/generate     multi-agent pipeline
-  /api/history/*    save / load / share / invite
-  /api/rules/*      Hive rules
-  /api/admin/*      operator tools
-       |
-       +--> MongoDB (ChatHistory, GlobalRule)
-       +--> Clerk (auth)
-       +--> Pusher (live share typing / refresh)
-       +--> AI providers (Gemini / OpenAI wrappers)
+```mermaid
+flowchart TB
+  subgraph browserLayer ["Browser"]
+    pageNode["page.tsx IDE state chat Monaco xterm"]
+    compsNode["components SparkIdeMenuBar run timeline"]
+    pageNode --> compsNode
+  end
 
-WebContainer (client)
-  mount file tree --> npm install --> npm run dev --> preview URL
+  subgraph apiLayer ["Next.js API"]
+    genNode["api generate multi-agent pipeline"]
+    histNode["api history save load share invite"]
+    rulesNode["api rules Hive rules"]
+    adminNode["api admin operator tools"]
+  end
+
+  subgraph servicesLayer ["Services"]
+    mongoNode["MongoDB ChatHistory GlobalRule"]
+    clerkNode["Clerk auth"]
+    pusherNode["Pusher live share"]
+    aiNode["AI providers Gemini OpenAI"]
+  end
+
+  subgraph wcLayer ["WebContainer client"]
+    mountNode["mount file tree"]
+    installNode["npm install"]
+    devNode["npm run dev"]
+    previewNode["preview URL"]
+    mountNode --> installNode --> devNode --> previewNode
+  end
+
+  pageNode -->|"fetch stream"| genNode
+  pageNode --> histNode
+  pageNode --> rulesNode
+  pageNode --> adminNode
+  genNode --> aiNode
+  histNode --> mongoNode
+  rulesNode --> mongoNode
+  adminNode --> clerkNode
+  histNode --> pusherNode
+  pageNode --> mountNode
 ```
 
 ---
