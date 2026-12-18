@@ -31,7 +31,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const { content, category, ruleType, scope } = await req.json();
+    const { content, category, ruleType, scope, enforcement } = await req.json();
     if (!content) {
       return NextResponse.json({ error: "Rule content is required" }, { status: 400 });
     }
@@ -39,10 +39,15 @@ export async function POST(req: Request) {
     await connectToDB();
 
     const mapped = mapCategoryToRuleFields(category);
+    const enf =
+      enforcement === "strict" || enforcement === "suggestion"
+        ? enforcement
+        : "suggestion";
     const newRule = await GlobalRule.create({
       content: String(content).trim(),
       ruleType: ruleType || mapped.ruleType,
       scope: scope || mapped.scope,
+      enforcement: enf,
       embedding: [],
       isActive: true,
       isDeleted: false,

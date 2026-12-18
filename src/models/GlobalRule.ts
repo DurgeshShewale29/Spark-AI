@@ -2,11 +2,14 @@ import mongoose, { Schema, Document } from "mongoose";
 
 export type RuleType = "auto-learned" | "project-directive";
 export type RuleScope = "frontend" | "backend" | "database" | "config" | "general";
+/** Phase 7: strict = MUST obey; suggestion = soft guidance */
+export type RuleEnforcement = "strict" | "suggestion";
 
 export interface IGlobalRule extends Document {
   content: string;
   ruleType: RuleType;
   scope: RuleScope;
+  enforcement: RuleEnforcement;
   isActive: boolean;
   isDeleted: boolean;
   embedding: number[];
@@ -47,9 +50,14 @@ const GlobalRuleSchema = new Schema<IGlobalRule>(
       default: "general",
       enum: ["frontend", "backend", "database", "config", "general"],
     },
+    enforcement: {
+      type: String,
+      default: "suggestion",
+      enum: ["strict", "suggestion"],
+    },
     isActive: { type: Boolean, default: true },
     isDeleted: { type: Boolean, default: false },
-    // Embeddings optional — Hive Mind semantic search is currently disabled
+    // Embeddings unused — Phase 7: filter-based Hive only (no vector RAG)
     embedding: { type: [Number], default: [] },
   },
   { timestamps: true }
