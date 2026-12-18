@@ -27,6 +27,14 @@ function ruleLabel(rule: Rule) {
   return rule.category || rule.ruleType || "general";
 }
 
+function ruleLooksForceful(content: string): boolean {
+  return (
+    /\b(always|must|require|force)\b.*\b(mongo|postgres|database|auth|oauth|firebase|supabase|prisma)\b/i.test(
+      content
+    ) || /\b(always use|must use|must add)\b/i.test(content)
+  );
+}
+
 type AdminRecord = {
   _id: string;
   email: string;
@@ -120,6 +128,7 @@ function AdminDashboardContent() {
 
   const [newRuleContent, setNewRuleContent] = useState("");
   const [newRuleCategory, setNewRuleCategory] = useState("project-directive");
+  const [newRuleEnforcement, setNewRuleEnforcement] = useState<"suggestion" | "strict">("suggestion");
   const [isCreating, setIsCreating] = useState(false);
   const [newAdminEmail, setNewAdminEmail] = useState("");
   const [isAddingAdmin, setIsAddingAdmin] = useState(false);
@@ -220,18 +229,32 @@ function AdminDashboardContent() {
 
   const handleCreateRule = async () => {
     if (!newRuleContent.trim()) return;
+    if (
+      ruleLooksForceful(newRuleContent) &&
+      newRuleEnforcement === "strict" &&
+      !window.confirm(
+        "This strict rule forces DB/auth/cloud behavior on every generate. Continue?"
+      )
+    ) {
+      return;
+    }
     setIsCreating(true);
     setError(null);
     try {
       const res = await fetch("/api/rules", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content: newRuleContent, category: newRuleCategory }),
+        body: JSON.stringify({
+          content: newRuleContent,
+          category: newRuleCategory,
+          enforcement: newRuleEnforcement,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to create rule");
       setRules([data.rule, ...rules]);
       setNewRuleContent("");
+      setNewRuleEnforcement("suggestion");
       setIsCreateModalOpen(false);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to inject rule.");
@@ -298,11 +321,11 @@ function AdminDashboardContent() {
   };
 
   const hardDeleteRule = (id: string) => {
-    setConfirmAction({ type: 'rule', id, message: "This will permanently delete this rule from the vector database." });
+    setConfirmAction({ type: 'rule', id, message: "This will permanently delete this Hive rule from the database." });
   };
 
   const emptyRuleTrash = () => {
-    setConfirmAction({ type: 'allRules', message: "This will permanently delete ALL rules currently in the trash from the vector database." });
+    setConfirmAction({ type: 'allRules', message: "This will permanently delete ALL rules currently in the trash from the database." });
   };
 
   const hardDeleteUserProject = (projectId: string, currentUserId: string) => {
@@ -616,12 +639,28 @@ function AdminDashboardContent() {
               </div>
               <div>
                 <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">Rule Directive</label>
-                <textarea value={newRuleContent} onChange={(e) => setNewRuleContent(e.target.value)} placeholder="e.g., 'Always use Lucide-React for icons instead of HeroIcons.'" className="w-full bg-gray-950 border border-gray-800 rounded-xl px-4 py-3 text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all resize-y min-h-[120px] custom-scrollbar" />
+                <textarea value={newRuleContent} onChange={(e) => setNewRuleContent(e.target.value)} placeholder="e.g., 'Prefer Lucide-React for icons.'" className="w-full bg-gray-950 border border-gray-800 rounded-xl px-4 py-3 text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all resize-y min-h-[120px] custom-scrollbar" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">Enforcement</label>
+                <select
+                  value={newRuleEnforcement}
+                  onChange={(e) =>
+                    setNewRuleEnforcement(e.target.value as "suggestion" | "strict")
+                  }
+                  className="w-full bg-gray-950 border border-gray-800 rounded-xl px-4 py-3 text-sm text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all appearance-none cursor-pointer"
+                >
+                  <option value="suggestion">suggestion (soft — default)</option>
+                  <option value="strict">strict (MUST obey)</option>
+                </select>
+                <p className="mt-2 text-[11px] text-gray-500">
+                  Hive Mind uses filter-based suggestions — not vector embeddings. Prefer suggestion unless you truly need a hard rule.
+                </p>
               </div>
               <div className="pt-2">
                 <button onClick={handleCreateRule} disabled={!newRuleContent.trim() || isCreating} className="w-full bg-yellow-600 hover:bg-yellow-500 text-white font-semibold py-3.5 rounded-xl flex items-center justify-center gap-2 transition-all shadow-lg shadow-yellow-600/20 active:scale-[0.98] disabled:opacity-50 disabled:active:scale-100">
                   {isCreating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4 fill-current" />}
-                  {isCreating ? "Embedding Vector..." : "Wire into Hive Mind"}
+                  {isCreating ? "Saving rule…" : "Add Hive rule"}
                 </button>
               </div>
             </div>
@@ -763,7 +802,7 @@ function AdminDashboardContent() {
             <div className="bg-gray-900 border border-gray-800 rounded-2xl overflow-hidden shadow-2xl">
               <div className="p-5 border-b border-gray-800 bg-gray-900/50 flex justify-between items-center">
                 <div className="flex items-center gap-3">
-                  <h2 className="text-lg font-bold">{activeFilter === 'trash' ? 'Deleted Vectors' : 'Learned Memory Vectors'}</h2>
+                  <h2 className="text-lg font-bold">{activeFilter === 'trash' ? 'Deleted rules' : 'Hive rules'}</h2>
                   {activeFilter !== 'all' && <span className="text-xs bg-gray-800 text-gray-300 px-2 py-1 rounded-md border border-gray-700 uppercase tracking-wider font-semibold">Showing: {activeFilter}</span>}
                   
                   {activeFilter === 'trash' && filteredRules.length > 0 && (
