@@ -1,6 +1,7 @@
 import type { GenerativeModel } from "./ai";
 import { parseJsonLoose, progressLine } from "./ai";
 import { PLANNER_SYSTEM } from "./prompts";
+import { inferNeedsFromPrompt, looksUiOnly } from "./restraint";
 import type { ArchitecturePlot, ProgressEmit, RouterResult } from "./types";
 
 const EMPTY_PLOT: ArchitecturePlot = {
@@ -18,6 +19,8 @@ const EMPTY_PLOT: ArchitecturePlot = {
   fileTree: [],
   uiSections: [],
   risks: ["Match stack conventions; avoid inventing unrelated services"],
+  needsDatabase: false,
+  needsApi: false,
   language: "typescript",
   stack: "nextjs-app-router",
   packageManager: "npm",
@@ -99,6 +102,8 @@ Produce the architecture plot as JSON with EXACTLY these keys:
   "fileTree": string[],
   "uiSections": string[],
   "risks": string[],
+  "needsDatabase": boolean,
+  "needsApi": boolean,
   "language": string,
   "stack": string,
   "packageManager": string,
@@ -106,14 +111,52 @@ Produce the architecture plot as JSON with EXACTLY these keys:
   "previewKind": "webcontainer" | "terminal_only" | "static" | "unsupported_preview"
 }
 
+RESTRAINT (critical):
+- Default needsDatabase=false and needsApi=false for landing pages, counters, pure UI, static sites.
+- Only set needsDatabase=true if the user asked for persistence/CRUD/storage.
+- Only set needsApi=true if the user asked for API/backend/endpoints (or needsDatabase).
+- If needsDatabase=false: dataModel MUST be [] and do NOT include /lib/db.ts in fileTree.
+- If needsApi=false: apiContracts MUST be [] and do NOT invent /app/api routes.
+- Prefer client state (useState) for demos unless API/DB was requested.
+- If you propose DB/auth/major folders the user did not ask for, list that under risks as a proposal — do not silently expand scope.
+
 Include 2–5 decisions.
 ${pathHint}
-If frontend_only, still describe UI sections; keep apiContracts aligned with existing APIs if known.
-If backend_only, still list apiContracts + dataModel; uiSections can be empty.
+If frontend_only, still describe UI sections; keep apiContracts empty unless APIs already exist.
+If backend_only, list apiContracts + dataModel; uiSections can be empty.
 If previewKind is not webcontainer, do NOT invent Next.js App Router files.`;
 
   const res = await model.generateContent(prompt);
   const plot = parseJsonLoose<ArchitecturePlot>(res.response.text(), EMPTY_PLOT);
+  const inferred = inferNeedsFromPrompt(latestUserMessage);
+
+  let dataModel = Array.isArray(plot.dataModel) ? plot.dataModel : EMPTY_PLOT.dataModel;
+  let apiContracts = Array.isArray(plot.apiContracts)
+    ? plot.apiContracts
+    : EMPTY_PLOT.apiContracts;
+
+  let needsDatabase =
+    typeof plot.needsDatabase === "boolean"
+      ? plot.needsDatabase
+      : inferred.needsDatabase || dataModel.length > 0;
+  let needsApi =
+    typeof plot.needsApi === "boolean"
+      ? plot.needsApi
+      : inferred.needsApi || apiContracts.length > 0 || needsDatabase;
+
+  // Hard restraint: clear invented API/DB when the ask is UI-only (any router scope)
+  if (
+    !inferred.needsDatabase &&
+    !inferred.needsApi &&
+    (router.scope === "frontend_only" || looksUiOnly(latestUserMessage))
+  ) {
+    needsDatabase = false;
+    needsApi = false;
+    dataModel = [];
+    apiContracts = [];
+  }
+  if (!needsDatabase) dataModel = [];
+  if (!needsApi) apiContracts = [];
 
   const normalized: ArchitecturePlot = {
     title: plot.title || EMPTY_PLOT.title,
@@ -123,13 +166,17 @@ If previewKind is not webcontainer, do NOT invent Next.js App Router files.`;
         ? plot.decisions
         : EMPTY_PLOT.decisions,
     features: Array.isArray(plot.features) ? plot.features : EMPTY_PLOT.features,
-    dataModel: Array.isArray(plot.dataModel) ? plot.dataModel : EMPTY_PLOT.dataModel,
-    apiContracts: Array.isArray(plot.apiContracts)
-      ? plot.apiContracts
-      : EMPTY_PLOT.apiContracts,
-    fileTree: Array.isArray(plot.fileTree) ? plot.fileTree : EMPTY_PLOT.fileTree,
+    dataModel,
+    apiContracts,
+    fileTree: (Array.isArray(plot.fileTree) ? plot.fileTree : EMPTY_PLOT.fileTree).filter(
+      (f) =>
+        needsDatabase ||
+        (!/\/lib\/db\.ts$/i.test(f) && !/db\.ts$/i.test(f))
+    ),
     uiSections: Array.isArray(plot.uiSections) ? plot.uiSections : EMPTY_PLOT.uiSections,
     risks: Array.isArray(plot.risks) ? plot.risks : EMPTY_PLOT.risks,
+    needsDatabase,
+    needsApi,
     language:
       plot.language ||
       projectProfile?.language ||
@@ -155,6 +202,25 @@ If previewKind is not webcontainer, do NOT invent Next.js App Router files.`;
       `Plot: ${normalized.title} — ${normalized.summary}`
     )
   );
+  onProgress(
+    progressLine(
+      "Restraint",
+      `needsApi=${normalized.needsApi} · needsDatabase=${normalized.needsDatabase}`
+    )
+  );
+  if (normalized.needsDatabase || normalized.needsApi) {
+    onProgress(
+      progressLine(
+        "Restraint",
+        `Proposal: include ${[
+          normalized.needsApi ? "API routes" : null,
+          normalized.needsDatabase ? "in-memory DB (/lib/db.ts)" : null,
+        ]
+          .filter(Boolean)
+          .join(" + ")} because the ask implies persistence/API.`
+      )
+    );
+  }
   onProgress(
     progressLine(
       "Planner",

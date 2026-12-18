@@ -22,7 +22,17 @@ export {
   extractReviewFromChat,
   looksLikeCodeReview,
 } from "./debugFindings";
-export { inferRepairScope } from "./repairScope";
+export {
+  inferRepairScope,
+  inferAllowedPaths,
+  inferAllowedPathsFromText,
+} from "./repairScope";
+export {
+  looksUiOnly,
+  inferNeedsFromPrompt,
+  ruleLooksForceful,
+  stripUnsolicitedBackendXml,
+} from "./restraint";
 export {
   extractPlotFromText,
   formatPlotMarkdown,
@@ -42,4 +52,8 @@ export {
   executeTool,
   dirtyFilesToXml,
 } from "./tools";
-export { runToolOrchestrator, runParallelSpecialists } from "./orchestrator";
+export {
+  runToolOrchestrator,
+  runParallelSpecialists,
+  throwIfAborted,
+} from "./orchestrator";

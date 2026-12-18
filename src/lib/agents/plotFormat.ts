@@ -43,6 +43,8 @@ ${risks || "- (none)"}
 - Package manager: ${plot.packageManager || "unspecified"}
 - Preview: ${plot.previewKind || "unspecified"}
 - Run: ${(plot.runCommands || []).join(" · ") || "(none)"}
+- needsApi: ${plot.needsApi === true ? "yes" : "no"}
+- needsDatabase: ${plot.needsDatabase === true ? "yes" : "no"}
 
 ${PLOT_JSON_START}
 ${JSON.stringify(plot)}
@@ -93,6 +95,8 @@ export function normalizeSeedPlot(raw: unknown): ArchitecturePlot | null {
     fileTree: Array.isArray(p.fileTree) ? p.fileTree.map(String).slice(0, 80) : [],
     uiSections: Array.isArray(p.uiSections) ? p.uiSections.map(String).slice(0, 40) : [],
     risks: Array.isArray(p.risks) ? p.risks.map(String).slice(0, 20) : [],
+    needsDatabase: typeof p.needsDatabase === "boolean" ? p.needsDatabase : undefined,
+    needsApi: typeof p.needsApi === "boolean" ? p.needsApi : undefined,
     language: typeof p.language === "string" ? p.language : undefined,
     stack: typeof p.stack === "string" ? p.stack : undefined,
     packageManager: typeof p.packageManager === "string" ? p.packageManager : undefined,

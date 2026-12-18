@@ -4,6 +4,8 @@ import { runPlannerAgent } from "./planner";
 import { runBackendAgent } from "./backend";
 import { runFrontendAgent } from "./frontend";
 import { runReviewerAgent } from "./reviewer";
+import { runStackImplementer } from "./stackImplementer";
+import { plotIsWebContainer } from "./stackPaths";
 import { runChatAgent } from "./chat";
 import {
   debugChecklistInstructions,
@@ -12,8 +14,16 @@ import {
   parseReviewText,
   type DebugFinding,
 } from "./debugFindings";
-import { inferRepairScope } from "./repairScope";
-import { runToolOrchestrator } from "./orchestrator";
+import {
+  inferAllowedPaths,
+  inferAllowedPathsFromText,
+  inferRepairScope,
+} from "./repairScope";
+import {
+  runParallelSpecialists,
+  runToolOrchestrator,
+  throwIfAborted,
+} from "./orchestrator";
 import { formatPlotMarkdown } from "./plotFormat";
 import { ASK_SYSTEM } from "./prompts";
 import { buildThinkingBlock } from "./thinking";
@@ -74,6 +84,7 @@ export async function runAgentPipeline(
     currentFiles,
     attachedImages,
     onProgress,
+    signal,
   } = input;
 
   const hasFiles = !!currentFiles && Object.keys(currentFiles).length > 0;
@@ -85,6 +96,8 @@ export async function runAgentPipeline(
     isUpdateMode,
     hasFiles
   );
+
+  throwIfAborted(signal);
 
   // Phase 6B — thinking preamble (also echoed into final stream via progress + markers)
   const thinkingPreamble = buildThinkingBlock({
@@ -106,7 +119,7 @@ export async function runAgentPipeline(
                 "Route intent/scope",
                 "Plan architecture + stack",
                 agentMode === "multitask"
-                  ? "Run specialists (BE then FE)"
+                  ? "Run Backend + Frontend in parallel"
                   : "Implement via specialists or tools",
                 "Review / stream files",
               ],
@@ -123,7 +136,7 @@ export async function runAgentPipeline(
     );
   }
 
-  const genAI = new UniversalAIWrapper(apiKey);
+  const genAI = new UniversalAIWrapper(apiKey, signal);
   const jsonModel = genAI.getGenerativeModel({
     model: "agent-json",
     generationConfig: { responseMimeType: "application/json" },
@@ -210,6 +223,7 @@ USER INTENT: ask / explain. Markdown only. NO file XML.`,
     });
   }
 
+  throwIfAborted(signal);
   const router = await runRouterAgent({
     model: jsonModel,
     latestUserMessage: isRepair
@@ -258,6 +272,7 @@ USER INTENT: ask / explain. Markdown only. NO file XML.`,
     router.rationale = "Plan mode — architecture only.";
   }
 
+  throwIfAborted(signal);
   let plot: ArchitecturePlot;
   if (seedPlot && seedPlot.title) {
     plot = seedPlot;
@@ -306,6 +321,8 @@ USER INTENT: ask / explain. Markdown only. NO file XML.`,
     return textStream(body);
   }
 
+  throwIfAborted(signal);
+
   // ——— Phase 4: tool orchestrator for surgical Agent updates ———
   const useOrchestrator =
     (agentMode === "agent" || agentMode === "auto") &&
@@ -324,12 +341,95 @@ USER INTENT: ask / explain. Markdown only. NO file XML.`,
       runtimeErrors,
       maxSteps: maxToolSteps,
       onProgress,
+      signal,
+      verifyRounds: runtimeErrors.length ? 2 : 0,
     });
+  }
+
+  // ——— Phase 2 / 1: surgical fix & debug via tool orchestrator (hard path allow-list) ———
+  if (isRepair && currentFiles && Object.keys(currentFiles).length > 0) {
+    const allowed =
+      inferAllowedPaths({
+        findings: debugFindings,
+        runtimeErrors,
+        currentFiles,
+      }) ??
+      inferAllowedPathsFromText(fixAugmentedPrompt, currentFiles);
+    onProgress(
+      progressLine(
+        generateMode === "debug" || agentMode === "debug" ? "Debug" : "Fix",
+        allowed?.length
+          ? `Surgical orchestrator on ${allowed.length} path(s)…`
+          : "Surgical orchestrator (soft path scope)…"
+      )
+    );
+    const repairRequest = `${fixAugmentedPrompt}
+
+${
+  generateMode === "debug" || agentMode === "debug"
+    ? debugChecklistInstructions(debugFindings)
+    : ""
+}
+`;
+    return runToolOrchestrator({
+      model: mainModel,
+      userRequest: repairRequest,
+      plot,
+      currentFiles,
+      runtimeErrors,
+      maxSteps: Math.max(maxToolSteps, 10),
+      onProgress,
+      allowedPaths: allowed,
+      surgical: true,
+      verifyRounds: 2,
+      signal,
+    });
+  }
+
+  // ——— Phase 6A: non-WebContainer stacks use one stack-aware implementer ———
+  const useStackImplementer = !plotIsWebContainer(plot, projectProfile);
+  if (useStackImplementer) {
+    onProgress(
+      progressLine(
+        "Stack",
+        `Non-browser stack (${plot.language || projectProfile?.language || "custom"} / ${plot.stack || projectProfile?.stack || "custom"}) — single implementer…`
+      )
+    );
+    return runStackImplementer({
+      model: mainModel,
+      finalPromptText: fixAugmentedPrompt,
+      plot,
+      attachedImages,
+      onProgress,
+    });
+  }
+
+  // Phase 7 restraint: Backend only when plot/user needs API or DB
+  const needsBackend =
+    plot.needsApi === true ||
+    plot.needsDatabase === true ||
+    (plot.apiContracts?.length ?? 0) > 0 ||
+    (plot.dataModel?.length ?? 0) > 0;
+
+  if (
+    !isUpdateMode &&
+    !isRepair &&
+    router.scope === "fullstack" &&
+    !needsBackend
+  ) {
+    router.scope = "frontend_only";
+    onProgress(
+      progressLine(
+        "Restraint",
+        "UI-only plot — skipping Backend specialist (no API/DB requested)."
+      )
+    );
   }
 
   // When Accept & build (seedPlot) or create/repair/multitask → specialists
   const includeBackend =
-    router.scope === "backend_only" || router.scope === "fullstack";
+    router.scope === "backend_only" ||
+    (router.scope === "fullstack" && (needsBackend || isUpdateMode || isRepair));
   const includeFrontend =
     router.scope === "frontend_only" || router.scope === "fullstack";
 
@@ -357,30 +457,44 @@ USER INTENT: ask / explain. Markdown only. NO file XML.`,
     return backendContext;
   };
 
+  throwIfAborted(signal);
+
   let backendGeneratedCode = "";
   let frontendGeneratedCode = "";
-  let backendContext = "";
 
   if (agentMode === "multitask" && includeBackend && includeFrontend) {
-    // Sequential BE → FE so frontend sees real backend output (not just plot contracts).
-    // Timeline still labels both specialists; progress lines remain interleaved via onProgress.
-    onProgress(progressLine("Multitask", "Backend then Frontend (ordered for contract safety)…"));
-    backendGeneratedCode = await runBackendAgent({
-      model: mainModel,
-      finalPromptText: fixAugmentedPrompt,
-      plot,
+    // True parallel: FE uses plot apiContracts as the contract (not waiting on BE text).
+    const plotContract = `API / data contracts from architecture plot (parallel Multitask — Backend is running concurrently; do not wait for its files):\n${JSON.stringify(
+      { apiContracts: plot.apiContracts, dataModel: plot.dataModel },
+      null,
+      2
+    )}`;
+    const parallel = await runParallelSpecialists({
+      includeBackend: true,
+      includeFrontend: true,
       onProgress,
+      signal,
+      runBackend: () =>
+        runBackendAgent({
+          model: mainModel,
+          finalPromptText: fixAugmentedPrompt,
+          plot,
+          onProgress,
+        }),
+      runFrontend: () =>
+        runFrontendAgent({
+          model: mainModel,
+          finalPromptText: fixAugmentedPrompt,
+          plot,
+          backendContext: plotContract,
+          attachedImages,
+          onProgress,
+        }),
     });
-    backendContext = backendGeneratedCode;
-    frontendGeneratedCode = await runFrontendAgent({
-      model: mainModel,
-      finalPromptText: fixAugmentedPrompt,
-      plot,
-      backendContext,
-      attachedImages,
-      onProgress,
-    });
+    backendGeneratedCode = parallel.backendGeneratedCode;
+    frontendGeneratedCode = parallel.frontendGeneratedCode;
   } else {
+    let backendContext = "";
     if (includeBackend) {
       backendGeneratedCode = await runBackendAgent({
         model: mainModel,
@@ -389,9 +503,16 @@ USER INTENT: ask / explain. Markdown only. NO file XML.`,
         onProgress,
       });
       backendContext = backendGeneratedCode;
-    } else {
+    } else if (isUpdateMode || isRepair) {
       backendContext = reuseBackendContext();
+    } else {
+      onProgress(
+        progressLine("Backend", "Skipped — UI-only / no API or database requested.")
+      );
+      backendContext = "No backend — UI-only plot (Phase 7 restraint).";
     }
+
+    throwIfAborted(signal);
 
     if (includeFrontend) {
       frontendGeneratedCode = await runFrontendAgent({
@@ -407,12 +528,15 @@ USER INTENT: ask / explain. Markdown only. NO file XML.`,
     }
   }
 
+  throwIfAborted(signal);
+
   return runReviewerAgent({
     model: mainModel,
     plot,
     backendGeneratedCode,
     frontendGeneratedCode,
     onProgress,
+    projectProfile,
   });
 }
 

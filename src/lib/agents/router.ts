@@ -1,12 +1,13 @@
 import type { GenerativeModel } from "./ai";
 import { parseJsonLoose, progressLine } from "./ai";
 import { ROUTER_SYSTEM } from "./prompts";
+import { looksUiOnly } from "./restraint";
 import type { ProgressEmit, RouterResult } from "./types";
 
 const FALLBACK: RouterResult = {
-  scope: "fullstack",
+  scope: "frontend_only",
   filesToModify: [],
-  rationale: "Fallback to fullstack after router parse failure.",
+  rationale: "Fallback to frontend_only (Phase 7 restraint — no forced fullstack).",
 };
 
 export async function runRouterAgent(options: {
@@ -26,13 +27,15 @@ Is Update Mode: ${isUpdateMode}
 
 Decide scope:
 - "conversation": question, advice, chat — NO code changes
-- "frontend_only": UI/CSS/components only
+- "frontend_only": UI/CSS/components only (default for landing pages, counters, static UI)
 - "backend_only": API routes / db / types only
-- "fullstack": both sides, or brand-new app
+- "fullstack": BOTH sides — only when the user asked for APIs, persistence, or a full app with data
 
 Rules:
-1. If Is Update Mode is false, prefer "fullstack" for any build request.
-2. Ambiguous single words that look like app names → conversation (ask them to confirm build).
+1. Prefer frontend_only for UI-only / landing / counter / “just a page” asks.
+2. Use fullstack ONLY when the user clearly wants API, database, auth, or save/persist.
+3. Ambiguous single words that look like app names → conversation (ask them to confirm build).
+4. Do NOT invent backend scope the user did not request.
 
 Return strictly:
 { "scope": "conversation"|"frontend_only"|"backend_only"|"fullstack", "filesToModify": ["/path"], "rationale": "one short sentence" }`;
@@ -46,11 +49,13 @@ Return strictly:
     rationale: parsed.rationale || FALLBACK.rationale,
   };
 
-  if (!isUpdateMode && result.scope !== "conversation") {
-    result = { ...result, scope: "fullstack" };
-  }
-  if (!isUpdateMode && /^(build|create|make|generate)\b/i.test(latestUserMessage.trim())) {
-    result = { ...result, scope: "fullstack" };
+  // Phase 7: never force fullstack on create; narrow UI-only asks
+  if (!isUpdateMode && result.scope !== "conversation" && looksUiOnly(latestUserMessage)) {
+    result = {
+      ...result,
+      scope: "frontend_only",
+      rationale: "UI-only / minimal ask — frontend_only (no forced backend).",
+    };
   }
 
   onProgress(
