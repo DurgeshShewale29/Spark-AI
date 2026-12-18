@@ -42,6 +42,9 @@ export type ArchitecturePlot = {
   fileTree: string[];
   uiSections: string[];
   risks: string[];
+  /** Phase 7 — restraint: only scaffold API/DB when true */
+  needsDatabase?: boolean;
+  needsApi?: boolean;
   /** Phase 6 — stack profile fields */
   language?: string;
   stack?: string;
@@ -98,6 +101,8 @@ export type PipelineInput = {
   currentFiles: Record<string, string> | null | undefined;
   attachedImages?: string[];
   onProgress: ProgressEmit;
+  /** Client Stop — aborts provider requests (Gemini/Groq signal) and abandons in-flight waits */
+  signal?: AbortSignal;
 };
 
 export type ChunkLike = { text: () => string };
