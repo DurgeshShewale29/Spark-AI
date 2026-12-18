@@ -17,16 +17,63 @@ export type PromptPart = string | Part;
 type ContentInput = string | Part | Array<string | Part>;
 
 export type GenerativeModel = {
-  generateContent: (promptParts: ContentInput) => Promise<{ response: { text: () => string } }>;
-  generateContentStream: (promptParts: ContentInput) => Promise<{ stream: AsyncIterable<ChunkLike> }>;
+  generateContent: (
+    promptParts: ContentInput
+  ) => Promise<{ response: { text: () => string } }>;
+  generateContentStream: (
+    promptParts: ContentInput
+  ) => Promise<{ stream: AsyncIterable<ChunkLike> }>;
 };
+
+function abortError(): Error {
+  const err = new Error("Generation stopped by user");
+  err.name = "AbortError";
+  return err;
+}
+
+/** Reject immediately when aborted; also race so Stop unblocks even if provider ignores signal. */
+export async function withAbortSignal<T>(
+  signal: AbortSignal | undefined,
+  work: () => Promise<T>
+): Promise<T> {
+  if (!signal) return work();
+  if (signal.aborted) throw abortError();
+
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    work().then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        if (signal.aborted) reject(abortError());
+        else resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function* abortableAsyncIterable<T>(
+  source: AsyncIterable<T>,
+  signal?: AbortSignal
+): AsyncGenerator<T> {
+  for await (const item of source) {
+    if (signal?.aborted) throw abortError();
+    yield item;
+  }
+}
 
 /** Dual-provider wrapper (Gemini native + Groq OpenAI-compatible). */
 export class UniversalAIWrapper {
   private key: string;
+  private signal?: AbortSignal;
 
-  constructor(key: string) {
+  constructor(key: string, signal?: AbortSignal) {
     this.key = key ? key.trim() : "";
+    this.signal = signal;
   }
 
   getGenerativeModel(options: {
@@ -34,25 +81,15 @@ export class UniversalAIWrapper {
     generationConfig?: { responseMimeType?: string };
   }): GenerativeModel {
     const key = this.key;
+    const signal = this.signal;
     const wantsJson = options.generationConfig?.responseMimeType === "application/json";
 
     if (isGeminiKey(key)) {
       return {
         generateContent: async (promptParts: ContentInput) =>
-          withGeminiModelFallback(key, async (modelName) => {
-            const genAI = new GoogleGenerativeAI(key);
-            const model = genAI.getGenerativeModel({
-              model: modelName,
-              generationConfig: {
-                responseMimeType: wantsJson ? "application/json" : undefined,
-              },
-            });
-            return model.generateContent(promptParts as string | Part[]);
-          }),
-        generateContentStream: async (promptParts: ContentInput) => {
-          let lastError: unknown;
-          for (const modelName of GEMINI_MODELS) {
-            try {
+          withAbortSignal(signal, () =>
+            withGeminiModelFallback(key, async (modelName) => {
+              if (signal?.aborted) throw abortError();
               const genAI = new GoogleGenerativeAI(key);
               const model = genAI.getGenerativeModel({
                 model: modelName,
@@ -60,14 +97,37 @@ export class UniversalAIWrapper {
                   responseMimeType: wantsJson ? "application/json" : undefined,
                 },
               });
-              const streamed = await model.generateContentStream(promptParts as string | Part[]);
-              // Wrap iterator so mid-stream parse failures can be caught by callers
+              return model.generateContent(promptParts as string | Part[], {
+                signal,
+              });
+            })
+          ),
+        generateContentStream: async (promptParts: ContentInput) => {
+          let lastError: unknown;
+          for (const modelName of GEMINI_MODELS) {
+            try {
+              if (signal?.aborted) throw abortError();
+              const genAI = new GoogleGenerativeAI(key);
+              const model = genAI.getGenerativeModel({
+                model: modelName,
+                generationConfig: {
+                  responseMimeType: wantsJson ? "application/json" : undefined,
+                },
+              });
+              const streamed = await model.generateContentStream(
+                promptParts as string | Part[],
+                { signal }
+              );
               async function* safeStream() {
                 try {
-                  for await (const chunk of streamed.stream) {
+                  for await (const chunk of abortableAsyncIterable(
+                    streamed.stream,
+                    signal
+                  )) {
                     yield chunk;
                   }
                 } catch (err) {
+                  if (err instanceof Error && err.name === "AbortError") throw err;
                   const msg = err instanceof Error ? err.message : String(err);
                   console.warn(
                     `[AI] Gemini mid-stream failure on ${modelName}:`,
@@ -78,6 +138,7 @@ export class UniversalAIWrapper {
               }
               return { stream: safeStream() };
             } catch (err) {
+              if (err instanceof Error && err.name === "AbortError") throw err;
               lastError = err;
               const msg = err instanceof Error ? err.message : String(err);
               console.warn(
@@ -86,24 +147,29 @@ export class UniversalAIWrapper {
               );
             }
           }
-          // Last resort: non-streaming completion
           try {
-            const text = await withGeminiModelFallback(key, async (modelName) => {
-              const genAI = new GoogleGenerativeAI(key);
-              const model = genAI.getGenerativeModel({
-                model: modelName,
-                generationConfig: {
-                  responseMimeType: wantsJson ? "application/json" : undefined,
-                },
-              });
-              const result = await model.generateContent(promptParts as string | Part[]);
-              return result.response.text() || "";
-            });
+            const text = await withAbortSignal(signal, () =>
+              withGeminiModelFallback(key, async (modelName) => {
+                const genAI = new GoogleGenerativeAI(key);
+                const model = genAI.getGenerativeModel({
+                  model: modelName,
+                  generationConfig: {
+                    responseMimeType: wantsJson ? "application/json" : undefined,
+                  },
+                });
+                const result = await model.generateContent(
+                  promptParts as string | Part[],
+                  { signal }
+                );
+                return result.response.text() || "";
+              })
+            );
             async function* once() {
               yield { text: () => text };
             }
             return { stream: once() };
-          } catch {
+          } catch (err) {
+            if (err instanceof Error && err.name === "AbortError") throw err;
             throw lastError instanceof Error
               ? lastError
               : new Error("All Gemini stream models failed");
@@ -114,32 +180,41 @@ export class UniversalAIWrapper {
 
     if (isGroqKey(key)) {
       return {
-        generateContent: async (promptParts: ContentInput) => {
-          const text = flattenParts(promptParts);
-          const openai = new OpenAI({
-            apiKey: key,
-            baseURL: "https://api.groq.com/openai/v1",
-          });
-          const res = await openai.chat.completions.create({
-            model: GROQ_MODEL,
-            messages: [{ role: "user", content: text }],
-            response_format: wantsJson ? { type: "json_object" } : undefined,
-          });
-          return { response: { text: () => res.choices[0].message.content || "" } };
-        },
+        generateContent: async (promptParts: ContentInput) =>
+          withAbortSignal(signal, async () => {
+            const text = flattenParts(promptParts);
+            const openai = new OpenAI({
+              apiKey: key,
+              baseURL: "https://api.groq.com/openai/v1",
+            });
+            const res = await openai.chat.completions.create(
+              {
+                model: GROQ_MODEL,
+                messages: [{ role: "user", content: text }],
+                response_format: wantsJson ? { type: "json_object" } : undefined,
+              },
+              { signal }
+            );
+            return {
+              response: { text: () => res.choices[0]?.message?.content || "" },
+            };
+          }),
         generateContentStream: async (promptParts: ContentInput) => {
           const text = flattenParts(promptParts);
           const openai = new OpenAI({
             apiKey: key,
             baseURL: "https://api.groq.com/openai/v1",
           });
-          const stream = await openai.chat.completions.create({
-            model: GROQ_MODEL,
-            messages: [{ role: "user", content: text }],
-            stream: true,
-          });
+          const stream = await openai.chat.completions.create(
+            {
+              model: GROQ_MODEL,
+              messages: [{ role: "user", content: text }],
+              stream: true,
+            },
+            { signal }
+          );
           async function* generate() {
-            for await (const chunk of stream) {
+            for await (const chunk of abortableAsyncIterable(stream, signal)) {
               const content = chunk.choices[0]?.delta?.content || "";
               if (content) yield { text: () => content };
             }
@@ -155,13 +230,13 @@ export class UniversalAIWrapper {
 
 function flattenParts(promptParts: ContentInput): string {
   if (!Array.isArray(promptParts)) {
-    return typeof promptParts === "string" ? promptParts : "[Image omitted for non-Gemini provider]";
+    return typeof promptParts === "string"
+      ? promptParts
+      : "[Image omitted for non-Gemini provider]";
   }
   return promptParts
     .map((p) =>
-      typeof p === "string"
-        ? p
-        : "[Image omitted for non-Gemini provider]"
+      typeof p === "string" ? p : "[Image omitted for non-Gemini provider]"
     )
     .join("\n");
 }
