@@ -48,11 +48,20 @@ export function getAvailableApiKey(customKey?: string | null): string {
   return pool[Math.floor(Math.random() * pool.length)]!;
 }
 
-/** Ordered pool for generate key rotation: custom → Gemini → Groq. */
-export function getApiKeyPool(customKey?: string | null): string[] {
-  const pool = collectKeys();
+/**
+ * Ordered pool for generate key rotation: custom → Gemini → Groq.
+ * When `allowServerPool` is false (anonymous BYOK), only the client key is used —
+ * never fall through to shared env keys.
+ */
+export function getApiKeyPool(
+  customKey?: string | null,
+  options?: { allowServerPool?: boolean }
+): string[] {
+  const allowServer = options?.allowServerPool !== false;
+  const pool = allowServer ? collectKeys() : [];
   if (!customKey?.trim()) return pool;
 
   const custom = assertValidApiKey(customKey);
+  if (!allowServer) return [custom];
   return [custom, ...pool.filter((k) => k !== custom)];
 }

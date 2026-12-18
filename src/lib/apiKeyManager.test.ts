@@ -63,6 +63,14 @@ describe("getAvailableApiKey / getApiKeyPool", () => {
     expect(pool).toContain("AIzaEnvKey0000000001");
   });
 
+  it("anon BYOK does not fall through to server pool", () => {
+    process.env.GEMINI_API_KEY = "AIzaEnvKey0000000001";
+    const pool = getApiKeyPool("AIzaCustomKey00000001", {
+      allowServerPool: false,
+    });
+    expect(pool).toEqual(["AIzaCustomKey00000001"]);
+  });
+
   it("throws when no keys configured", () => {
     expect(() => getAvailableApiKey()).toThrow(/No AI API keys/);
   });
