@@ -58,6 +58,7 @@ export async function runReviewerAgent(options: {
     webcontainer?: boolean;
     previewKind?: string;
   } | null;
+  signal?: AbortSignal;
 }): Promise<PipelineStreamResult> {
   const {
     model,
@@ -66,7 +67,14 @@ export async function runReviewerAgent(options: {
     frontendGeneratedCode,
     onProgress,
     projectProfile,
+    signal,
   } = options;
+
+  if (signal?.aborted) {
+    const err = new Error("Generation stopped by user");
+    err.name = "AbortError";
+    throw err;
+  }
 
   onProgress(progressLine("Reviewer", "Compiling, deduplicating, and streaming files…"));
 
