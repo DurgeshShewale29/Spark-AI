@@ -4,7 +4,7 @@ Living document: **what we use, for what, and why not the alternatives.**
 Update this file whenever a phase ships or a major stack choice changes.  
 Roadmap checklists live in `plan.md` (local); this file is the **why** companion for the whole product.
 
-**Last updated:** 2026-12-18 (Phases **1–8** Done; **6C** deferred → Phase 15)
+**Last updated:** 2026-12-18 (Phases **1–10** Done & verified; **6C** deferred → Phase 15)
 
 ---
 
@@ -145,13 +145,31 @@ Prompt + mode → Router → Planner (plot)
 | **6C** Remote run | **→ Phase 15** | — | Needs real remote/runtime bridge |
 | **7** Restraint + Hive hygiene | Done | needsApi/DB, confirm rules/deps, suggestion vs strict | Forced fullstack + silent Hive |
 | **8** Codebase RAG | Done | Chunk → local-embed → top-k; `[Agent: RAG]` | Fake Hive vectors; dumping all files |
+| **9** Reliability / cost / speed | Done | Plot LRU cache; skip tiny Reviewer; lite vs agent models; stream cancel abort | Always paying full Reviewer + same model for Ask |
+| **10** Cloud hardiness | Done | Mongo health API + banner; revision conflicts; editor saves; Pusher singleton | Silent cloud failures; editors couldn’t persist |
+
+### 4.6 Phase 9 — cost / cancel
+
+| | |
+|--|--|
+| **Plot cache** | In-memory LRU by prompt+stack hash — reuse plan without another LLM call |
+| **Reviewer skip** | Tiny frontend-only XML skips Reviewer |
+| **Model tiers** | `ask-lite` / `agent-json` → Gemini lite list; `agent-main` → stronger list |
+| **Cancel** | Owned `AbortController` on generate stream; parallel Multitask wait aborts on Stop |
+
+### 4.7 Phase 10 — cloud
+
+| | |
+|--|--|
+| **Health** | `GET /api/health/mongo` + amber banner when signed-in cloud is down |
+| **Conflict-safe save** | `revision` field; HTTP 409 when stale; local backup key per chat |
+| **Editors** | Collaborator `editor` role can save without stealing ownership |
+| **Pusher** | Singleton client + connection state + presence auth (`presence-project-*`) |
 
 ### Upcoming (candidates)
 
 | Phase | Intent | Notes |
 |-------|--------|-------|
-| **9** Reliability / cost / speed | Cache plots, smarter model routing | Generates are multi-call expensive |
-| **10** Cloud hardiness | Mongo/share/Pusher resilience | Signed-in UX breaks on Atlas IP issues |
 | **11** Tests & CI gates | Expand vitest + smoke in CI | Prevent mode/tool regressions |
 | **12** IDE UX depth | Diff-before-apply, split `page.tsx` | Trust + maintainability |
 | **13** Templates / memory / checkpoints | Minimal starters; per-project prefs | Faster starts without forced DB |

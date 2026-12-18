@@ -257,7 +257,8 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
-Configure local secrets in a **`.env`** file (Clerk, MongoDB, AI keys, optional Pusher).  
+Configure local secrets from **[`.env.example`](./.env.example)** → `.env.local` (Clerk, `MONGODB_URI`, AI keys, optional Pusher).  
+For Atlas: whitelist your IP under **Network Access** or signed-in cloud history/admin will fail (Spark shows a cloud banner when Mongo is unreachable).  
 Never commit `.env` — it is gitignored.
 
 ---
