@@ -4,7 +4,7 @@ Living document: **what we use, for what, and why not the alternatives.**
 Update this file whenever a phase ships or a major stack choice changes.  
 Roadmap checklists live in `plan.md` (local); this file is the **why** companion for the whole product.
 
-**Last updated:** 2026-12-18 (Phases **1–12** Done & verified; **6C** deferred → Phase 15)
+**Last updated:** 2026-12-18 (Phases **1–12** Done & verified; **Bugbot** rules in `.cursor/BUGBOT.md` — enable repo under Dashboard → Automations → Bugbot; **6C** deferred → Phase 15)
 
 ---
 
@@ -187,6 +187,17 @@ Prompt + mode → Router → Planner (plot)
 | **Problems → Fix** | Fix with AI from the Problems panel |
 | **Extract** | `FileExplorer`, `PatchReviewModal`, `GoToFileModal`, `patchReview.ts` |
 
+### 4.10 Code review layers (not duplicates)
+
+| Layer | Role | Not the same as |
+|-------|------|-----------------|
+| **Bugbot** (Cursor → GitHub PRs) | Reviews *Spark repo* diffs; rules in `.cursor/BUGBOT.md` | In-app Debug / pipeline Reviewer |
+| **Pipeline Reviewer** | Dedupes agent file XML for *user apps* | Bugbot / IDE PatchReviewModal |
+| **Debug / Fix + Problems** | Surgical patches from findings / runtime errors | GitHub PR review |
+| **PatchReviewModal** | Diff-before-apply in the IDE workspace | Bugbot comments |
+
+Enable Bugbot for this repo: connect GitHub in [Integrations](https://cursor.com/dashboard/integrations), then turn the repo on under [Automations → Bugbot](https://cursor.com/dashboard/automations). Manual trigger on a PR: comment `bugbot run` or `cursor review`.
+
 ### Upcoming (candidates)
 
 | Phase | Intent | Notes |
@@ -209,6 +220,7 @@ src/app/api/rules/            Hive CRUD
 src/app/admin/                Hive admin UI
 src/lib/agents/               Pipeline, tools, orchestrator, specialists
 .github/workflows/ci.yml      Lint + vitest + build
+.cursor/BUGBOT.md             Bugbot PR-review rules (not editor *.mdc rules)
 src/lib/codebaseRag.ts        Phase 8 RAG
 src/lib/terminalErrors.ts     Phase 1 compile capture
 src/lib/projectProfile.ts     Stack profiles
