@@ -48,6 +48,19 @@ describe("file tools", () => {
     expect(xml).toContain("</FILE_END>");
   });
 
+  it("apply_patch rejects paths outside surgical allow-list", () => {
+    const ctx: ToolContext = {
+      files: { "/app/page.tsx": "old", "/lib/db.ts": "db" },
+      plot: emptyPlot,
+      runtimeErrors: [],
+      dirtyPaths: new Set(),
+      allowedPaths: new Set(["/app/page.tsx"]),
+    };
+    expect(applyPatch(ctx, "/lib/db.ts", "nope")).toMatch(/outside the surgical allow-list/);
+    expect(ctx.files["/lib/db.ts"]).toBe("db");
+    expect(applyPatch(ctx, "/app/page.tsx", "ok")).toMatch(/^OK/);
+  });
+
   it("executeTool finish returns summary", () => {
     const ctx: ToolContext = {
       files: {},

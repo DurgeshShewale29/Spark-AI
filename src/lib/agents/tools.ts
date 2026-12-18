@@ -21,6 +21,8 @@ export type ToolContext = {
   plot: ArchitecturePlot;
   runtimeErrors: string[];
   dirtyPaths: Set<string>;
+  /** When set, apply_patch may only touch these paths (surgical fix/debug). */
+  allowedPaths?: Set<string>;
 };
 
 export function normalizePath(path: string): string {
@@ -95,6 +97,16 @@ export function applyPatch(
     const p = normalizePath(path);
     if (typeof content !== "string") {
       return `ERROR: apply_patch requires string content for ${p}`;
+    }
+    if (ctx.allowedPaths && ctx.allowedPaths.size > 0) {
+      const ok =
+        ctx.allowedPaths.has(p) ||
+        [...ctx.allowedPaths].some(
+          (a) => p === a || p.endsWith(a) || a.endsWith(p)
+        );
+      if (!ok) {
+        return `ERROR: path ${p} is outside the surgical allow-list (${[...ctx.allowedPaths].join(", ")}). Touch only listed files.`;
+      }
     }
     // Cap single-file writes to keep responses bounded
     const body = content.length > 200_000 ? content.slice(0, 200_000) : content;
@@ -181,6 +193,16 @@ Rules:
 - list_files / read_file before editing unfamiliar files
 - apply_patch writes the FULL file contents for that path
 - Touch only files needed for the user request
+- When runtime errors are present: call get_runtime_errors early; use update_plot if the plan is wrong for those errors; then patch
 - Call finish when done (or when no file changes are needed)
 - Never invent unrelated features
+`;
+
+export const TOOL_ORCHESTRATOR_SURGICAL_EXTRA = `
+SURGICAL REPAIR MODE (fix/debug):
+- Fix ONLY the listed findings / runtime errors
+- Do NOT regenerate the whole app or invent new features/pages
+- Prefer reading the allow-listed files then apply_patch those paths only
+- After patches, call get_runtime_errors; if issues remain, update_plot and patch again before finish
+- Include a short markdown Debug checklist (fixed / skipped / needs-info) in the finish summary when findings were provided
 `;

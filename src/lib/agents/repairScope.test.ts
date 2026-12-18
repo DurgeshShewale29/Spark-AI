@@ -1,5 +1,9 @@
 import { describe, it, expect } from "vitest";
-import { inferRepairScope } from "./repairScope";
+import {
+  inferAllowedPaths,
+  inferAllowedPathsFromText,
+  inferRepairScope,
+} from "./repairScope";
 
 describe("inferRepairScope", () => {
   it("prefers frontend_only for page/UI findings", () => {
@@ -49,5 +53,48 @@ describe("inferRepairScope", () => {
         ],
       })
     ).toBe("fullstack");
+  });
+});
+
+describe("inferAllowedPaths", () => {
+  it("resolves finding files against the project map", () => {
+    const paths = inferAllowedPaths({
+      findings: [
+        {
+          id: "F1",
+          file: "app/page.tsx",
+          severity: "error",
+          message: "bug",
+        },
+      ],
+      currentFiles: { "/app/page.tsx": "x", "/lib/db.ts": "y" },
+    });
+    expect(paths).toContain("/app/page.tsx");
+    expect(paths).not.toContain("/lib/db.ts");
+  });
+
+  it("extracts paths from runtime error text", () => {
+    const paths = inferAllowedPaths({
+      runtimeErrors: ["Failed to compile\n./app/page.tsx\nSyntax error"],
+      currentFiles: { "/app/page.tsx": "x" },
+    });
+    expect(paths).toContain("/app/page.tsx");
+  });
+
+  it("returns undefined when nothing resolvable", () => {
+    expect(
+      inferAllowedPaths({
+        findings: [{ id: "F1", severity: "info", message: "general note" }],
+        currentFiles: { "/app/page.tsx": "x" },
+      })
+    ).toBeUndefined();
+  });
+
+  it("inferAllowedPathsFromText finds mentioned project paths", () => {
+    const paths = inferAllowedPathsFromText(
+      "Please fix app/page.tsx loading state",
+      { "/app/page.tsx": "x", "/lib/db.ts": "y" }
+    );
+    expect(paths).toContain("/app/page.tsx");
   });
 });
