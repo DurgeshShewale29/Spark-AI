@@ -3,9 +3,18 @@ import { connectToDB } from "@/lib/db";
 import ChatHistory from "@/models/ChatHistory";
 import { currentUser } from "@clerk/nextjs/server";
 import { mongoErrorMessage } from "@/lib/mongoErrors";
+import { rateLimit, clientKeyFromRequest } from "@/lib/rateLimit";
 
 export async function POST(req: Request) {
   try {
+    const rl = rateLimit(`history-invite:${clientKeyFromRequest(req)}`, 10, 60_000);
+    if (!rl.ok) {
+      return NextResponse.json(
+        { error: "Too many invite actions." },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+      );
+    }
+
     const user = await currentUser();
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 

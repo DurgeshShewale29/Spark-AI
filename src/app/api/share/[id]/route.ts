@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { connectToDB } from "@/lib/db";
 import ChatHistory from "@/models/ChatHistory";
+import { rateLimit, clientKeyFromRequest } from "@/lib/rateLimit";
+import { redactSecrets } from "@/lib/redactSecrets";
+import { scanProjectSecrets } from "@/lib/secretScan";
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -8,6 +11,14 @@ interface RouteContext {
 
 export async function GET(req: Request, context: RouteContext) {
   try {
+    const rl = rateLimit(`share-get:${clientKeyFromRequest(req)}`, 60, 60_000);
+    if (!rl.ok) {
+      return NextResponse.json(
+        { error: "Too many requests." },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+      );
+    }
+
     const params = await context.params;
     const { id } = params;
     
@@ -22,6 +33,20 @@ export async function GET(req: Request, context: RouteContext) {
       );
     }
 
+    const findings = scanProjectSecrets(
+      (chat as { files?: Record<string, string> }).files
+    );
+    if (findings.length > 0) {
+      return NextResponse.json(
+        {
+          error:
+            "This shared project is blocked because files look like they contain secrets.",
+          code: "SECRET_SCAN_BLOCKED",
+        },
+        { status: 403 }
+      );
+    }
+
     return NextResponse.json({
       title: chat.title,
       framework: chat.framework,
@@ -31,8 +56,13 @@ export async function GET(req: Request, context: RouteContext) {
     });
 
   } catch (error: unknown) {
-    console.error("[FETCH_SHARE_ERROR]", error);
-    const errorMessage = error instanceof Error ? error.message : "Server Error";
+    console.error(
+      "[FETCH_SHARE_ERROR]",
+      redactSecrets(error instanceof Error ? error.message : String(error))
+    );
+    const errorMessage = redactSecrets(
+      error instanceof Error ? error.message : "Server Error"
+    );
     return NextResponse.json({ error: errorMessage }, { status: 500 });
   }
 }

@@ -9,6 +9,12 @@ import {
   normalizeRevision,
   revisionMatchFilter,
 } from "@/lib/historyRevision";
+import {
+  normalizeCheckpoints,
+  normalizeProjectPrefs,
+} from "@/lib/projectMemory";
+import { rateLimit, clientKeyFromRequest } from "@/lib/rateLimit";
+import { scanProjectSecrets } from "@/lib/secretScan";
 
 /** Fields the client may update. Never accept collaborators / isShared / userId from body. */
 function pickOwnedSessionFields(chatSession: Record<string, unknown>) {
@@ -34,12 +40,27 @@ function pickOwnedSessionFields(chatSession: Record<string, unknown>) {
   if (chatSession.files && typeof chatSession.files === "object") out.files = chatSession.files;
   if (typeof chatSession.isPinned === "boolean") out.isPinned = chatSession.isPinned;
   if (typeof chatSession.isDeleted === "boolean") out.isDeleted = chatSession.isDeleted;
+  // Phase 13 — whitelist + normalize; never accept userId / collaborators / isShared here
+  if (chatSession.prefs !== undefined) {
+    out.prefs = normalizeProjectPrefs(chatSession.prefs);
+  }
+  if (chatSession.checkpoints !== undefined) {
+    out.checkpoints = normalizeCheckpoints(chatSession.checkpoints);
+  }
 
   return out;
 }
 
 export async function POST(req: Request) {
   try {
+    const rl = rateLimit(`history-save:${clientKeyFromRequest(req)}`, 40, 60_000);
+    if (!rl.ok) {
+      return NextResponse.json(
+        { error: "Too many saves. Try again shortly." },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+      );
+    }
+
     const user = await currentUser();
     if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
@@ -87,6 +108,27 @@ export async function POST(req: Request) {
 
       const nextRev = nextRevision(currentRev);
       const revFilter = revisionMatchFilter(currentRev);
+
+      // Shared projects cannot gain secret-looking files via later saves
+      const willStayShared =
+        (existing as { isShared?: boolean }).isShared === true &&
+        safeFields.isShared !== false;
+      if (willStayShared && safeFields.files) {
+        const findings = scanProjectSecrets(
+          safeFields.files as Record<string, string>
+        );
+        if (findings.length > 0) {
+          return NextResponse.json(
+            {
+              error:
+                "Cannot save secrets into a shared project. Unshare first or remove sensitive files.",
+              code: "SECRET_SCAN_BLOCKED",
+              findings: findings.slice(0, 10),
+            },
+            { status: 403 }
+          );
+        }
+      }
 
       const updatedSession = await ChatHistory.findOneAndUpdate(
         { _id: (existing as { _id: unknown })._id, ...revFilter },
