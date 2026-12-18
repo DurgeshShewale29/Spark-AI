@@ -116,8 +116,17 @@ export default function SharedProjectPage(props: { params: Promise<{ id: string 
     
     import("@/lib/pusher").then(({ getPusherClient }) => {
       pusherClient = getPusherClient();
+      // Phase 10 — reuse singleton; surface disconnects in console for share viewers
+      pusherClient.connection.bind("state_change", (states: { current: string }) => {
+        if (states.current === "failed" || states.current === "unavailable") {
+          console.warn("[Spark] Live collab disconnected on share view");
+        }
+      });
       pusherChannel = pusherClient.subscribe(`project-${projectId}`);
-      
+      pusherChannel.bind("pusher:subscription_error", () => {
+        console.warn("[Spark] Share channel subscription failed");
+      });
+
       pusherChannel.bind('typing', (data: { mode?: string } | null | undefined) => {
         const mode = data?.mode || 'chat';
         if (mode === 'architect') setIsArchitecting(true);
