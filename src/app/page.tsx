@@ -12,9 +12,9 @@ import {
   Loader2, Wand2, Box, Code, Eye,
   RefreshCw, Maximize, Minimize, Settings, X, History, MoreVertical,
   Edit2, Pin, Trash2, Check, ChevronLeft, ChevronUp, ArrowUp, Plus, Upload, Bot, ChevronDown, FileArchive, AlertTriangle, Github, Mic, Image as ImageIcon, FileCode2, Square, RotateCcw,
-  Share2, Copy, CheckCheck, Inbox, ShieldAlert, Terminal as TerminalIcon, Folder, FolderOpen, ChevronRight, Bug, Paperclip,
+  Share2, Copy, CheckCheck, Inbox, ShieldAlert, Terminal as TerminalIcon, Bug, Paperclip,
   SquareSplitVertical, MoreHorizontal, ExternalLink, PanelRightClose, PanelRightOpen, Files,
-  PanelLeftClose, PanelLeft
+  PanelLeftClose, PanelLeft, Monitor, Smartphone, Tablet
 } from "lucide-react";
 import { useAuth, SignInButton, SignUpButton, UserButton, useUser } from "@clerk/nextjs";
 import type Pusher from "pusher-js";
@@ -61,6 +61,10 @@ import {
   splitAgentAndProse,
   stripDebugChecklist,
 } from "@/components/sparkRunUi";
+import { FileExplorer } from "@/components/ide/FileExplorer";
+import { PatchReviewModal } from "@/components/ide/PatchReviewModal";
+import { GoToFileModal } from "@/components/ide/GoToFileModal";
+import { computePatchSet, type PatchSet } from "@/lib/patchReview";
 
 interface ISpeechRecognitionEvent {
   resultIndex: number;
@@ -209,106 +213,7 @@ const renderMessage = (content: string, opts?: { live?: boolean }) => {
   );
 };
 
-type UIFileNode = { type: 'file'; name: string; originalPath: string; };
-type UIDirNode = { type: 'directory'; name: string; children: Record<string, UINode>; };
-type UINode = UIFileNode | UIDirNode;
-
-const buildUITree = (files: Record<string, string>) => {
-  const root: Record<string, UINode> = {};
-  for (const path of Object.keys(files)) {
-    const parts = path.replace(/^\//, '').split('/');
-    let current = root;
-    for (let i = 0; i < parts.length - 1; i++) {
-      const part = parts[i];
-      if (!current[part]) {
-        current[part] = { type: 'directory', name: part, children: {} };
-      }
-      current = (current[part] as UIDirNode).children;
-    }
-    const fileName = parts[parts.length - 1];
-    current[fileName] = { type: 'file', name: fileName, originalPath: path };
-  }
-  return root;
-};
-
-const FileTreeNode = ({ node, level, selectedFile, onSelect, defaultExpanded = false }: { node: UINode; level: number; selectedFile: string | null; onSelect: (path: string) => void; defaultExpanded?: boolean }) => {
-  const [isExpanded, setIsExpanded] = useState(defaultExpanded || level === 0);
-  
-  if (node.type === 'file') {
-    const isSelected = selectedFile === node.originalPath;
-    return (
-      <button
-        onClick={() => onSelect(node.originalPath)}
-        title={node.originalPath}
-        style={{ paddingLeft: `${level * 12 + 8}px` }}
-        className={`flex items-center gap-1.5 w-full py-1 pr-3 text-[13px] text-left truncate transition-colors ${isSelected ? 'bg-blue-500/10 text-blue-400 font-medium' : 'text-gray-400 hover:bg-gray-800 hover:text-gray-200'}`}
-      >
-        <span className="w-4 h-4 shrink-0" />
-        <FileCode2 className="w-3.5 h-3.5 shrink-0 opacity-70" />
-        <span className="truncate">{node.name}</span>
-      </button>
-    );
-  }
-
-  const children = Object.values(node.children).sort((a, b) => {
-    if (a.type === 'directory' && b.type === 'file') return -1;
-    if (a.type === 'file' && b.type === 'directory') return 1;
-    return a.name.localeCompare(b.name);
-  });
-
-  return (
-    <div className="flex flex-col w-full">
-      <button
-        onClick={() => setIsExpanded(!isExpanded)}
-        style={{ paddingLeft: `${level * 12 + 8}px` }}
-        className="flex items-center gap-1.5 w-full py-1 pr-3 text-[13px] text-left truncate transition-colors text-gray-300 hover:bg-gray-800 hover:text-white group"
-      >
-        <span className="w-4 h-4 flex items-center justify-center opacity-70 group-hover:opacity-100 shrink-0">
-          {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-        </span>
-        {isExpanded ? <FolderOpen className="w-3.5 h-3.5 shrink-0 text-blue-400" /> : <Folder className="w-3.5 h-3.5 shrink-0 text-blue-400 opacity-80" />}
-        <span className="truncate font-medium">{node.name}</span>
-      </button>
-      {isExpanded && (
-        <div className="flex flex-col w-full">
-          {children.map(child => (
-            <FileTreeNode
-              key={child.name}
-              node={child}
-              level={level + 1}
-              selectedFile={selectedFile}
-              onSelect={onSelect}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-};
-
-const FileTree = ({ files, selectedFile, onSelect }: { files: Record<string, string>, selectedFile: string | null, onSelect: (path: string) => void }) => {
-  const tree = buildUITree(files);
-  const rootNodes = Object.values(tree).sort((a, b) => {
-    if (a.type === 'directory' && b.type === 'file') return -1;
-    if (a.type === 'file' && b.type === 'directory') return 1;
-    return a.name.localeCompare(b.name);
-  });
-
-  return (
-    <div className="flex flex-col w-full pb-4">
-      {rootNodes.map(node => (
-        <FileTreeNode
-          key={node.name}
-          node={node}
-          level={0}
-          selectedFile={selectedFile}
-          onSelect={onSelect}
-          defaultExpanded={true}
-        />
-      ))}
-    </div>
-  );
-};
+/* File explorer extracted to @/components/ide/FileExplorer */
 
 function HomeContent() {
   const { userId, isLoaded } = useAuth();
@@ -346,6 +251,16 @@ function HomeContent() {
   const [files, setFiles] = useState<ProjectFiles | null>(null);
   const [activeView, setActiveView] = useState<'code' | 'preview'>('code');
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [openTabs, setOpenTabs] = useState<string[]>([]);
+  const [goToFileOpen, setGoToFileOpen] = useState(false);
+  const [previewDevice, setPreviewDevice] = useState<"full" | "tablet" | "mobile">("full");
+  const [pendingPatchReview, setPendingPatchReview] = useState<{
+    patchSet: PatchSet;
+    cleanData: ProjectFiles;
+    destroyPaths: string[];
+    isUpdateMode: boolean;
+  } | null>(null);
+  const [autoApplyPatches, setAutoApplyPatches] = useState(false);
   const [navHistory, setNavHistory] = useState<string[]>([]);
   const [navIndex, setNavIndex] = useState(-1);
   const navSilentRef = useRef(false);
@@ -359,6 +274,21 @@ function HomeContent() {
       setSelectedFile(defaultFile || null);
     }
   }, [files, selectedFile]);
+
+  useEffect(() => {
+    if (!selectedFile) return;
+    setOpenTabs((tabs) =>
+      tabs.includes(selectedFile) ? tabs : [...tabs, selectedFile].slice(-12)
+    );
+  }, [selectedFile]);
+
+  useEffect(() => {
+    if (!files) {
+      setOpenTabs([]);
+      return;
+    }
+    setOpenTabs((tabs) => tabs.filter((t) => Object.prototype.hasOwnProperty.call(files, t)));
+  }, [files]);
 
   useEffect(() => {
     if (!selectedFile || navSilentRef.current) {
@@ -777,7 +707,7 @@ function HomeContent() {
     }
 
     try {
-      const res = await fetch("/api/history/load");
+      const res = await fetch("/api/history/load", { credentials: "include" });
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
       if (Array.isArray(data)) {
@@ -865,6 +795,11 @@ function HomeContent() {
       if (meta && e.shiftKey && e.key.toLowerCase() === "p") {
         e.preventDefault();
         setCommandPaletteOpen(true);
+        return;
+      }
+      if (meta && !e.shiftKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setGoToFileOpen(true);
         return;
       }
       if (meta && e.shiftKey && e.key.toLowerCase() === "e") {
@@ -1041,13 +976,37 @@ function HomeContent() {
       typeof chatToSave.revision === "number"
         ? chatToSave.revision
         : history.find((h) => h.id === chatToSave.id)?.revision ?? 0;
-    const payload = { ...chatToSave, revision };
+    // Plain JSON only — strip Mongoose lean leftovers that can break serialization
+    const payload = {
+      id: chatToSave.id,
+      title: chatToSave.title,
+      timestamp: chatToSave.timestamp,
+      messages: chatToSave.messages,
+      framework: chatToSave.framework,
+      stackMode: chatToSave.stackMode,
+      customStack: chatToSave.customStack,
+      files: chatToSave.files,
+      isPinned: chatToSave.isPinned,
+      isDeleted: chatToSave.isDeleted,
+      revision,
+    };
 
-    fetch("/api/history/save", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    })
+    const postSave = (attempt: number): Promise<Response> =>
+      fetch("/api/history/save", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }).then(async (res) => {
+        // Clerk session can briefly 401 after a long generate — one retry
+        if (res.status === 401 && attempt < 1) {
+          await new Promise((r) => setTimeout(r, 400));
+          return postSave(attempt + 1);
+        }
+        return res;
+      });
+
+    postSave(0)
       .then(async (res) => {
         const data = await res.json().catch(() => ({}));
         if (res.status === 409) {
@@ -2486,13 +2445,37 @@ function HomeContent() {
               webcontainer: profileForApply.webcontainer,
             }
           );
-      if (!isConversational) {
-        setFiles(cleanData);
-        setActiveView("code");
-      }
+      const patchSet = computePatchSet(
+        currentFilesState || {},
+        cleanData,
+        parsed.destroyPaths
+      );
+      const shouldReviewPatches =
+        !isConversational &&
+        !autoApplyPatches &&
+        patchSet.changes.length > 0 &&
+        (isUpdateMode || isFixMode || isDebugMode);
 
-      if (typeof window !== "undefined") {
-        (window as Window & { _pendingDestroys?: string[] })._pendingDestroys = parsed.destroyPaths;
+      if (!isConversational) {
+        if (shouldReviewPatches) {
+          setPendingPatchReview({
+            patchSet,
+            cleanData,
+            destroyPaths: parsed.destroyPaths,
+            isUpdateMode,
+          });
+          setActiveView("code");
+        } else {
+          setFiles(cleanData);
+          setActiveView("code");
+          if (typeof window !== "undefined") {
+            (window as Window & { _pendingDestroys?: string[] })._pendingDestroys =
+              parsed.destroyPaths;
+          }
+        }
+      } else if (typeof window !== "undefined") {
+        (window as Window & { _pendingDestroys?: string[] })._pendingDestroys =
+          parsed.destroyPaths;
       }
 
       const { thinking: thinkingFromRaw } = extractThinking(rawText);
@@ -2541,7 +2524,7 @@ function HomeContent() {
         framework: activeFramework,
         stackMode,
         customStack: stackMode === "custom" ? customStack : undefined,
-        files: cleanData,
+        files: shouldReviewPatches ? currentFilesState || {} : cleanData,
         isPinned: existingChat?.isPinned || false,
         isShared: existingChat?.isShared || false,
         isDeleted: false,
@@ -2561,13 +2544,13 @@ function HomeContent() {
       if (isConversational) return;
 
       // Clear captured errors after a successful code update (fix or generate)
-      if (!isConversational && parsed.appliedChanges > 0) {
+      if (!isConversational && parsed.appliedChanges > 0 && !shouldReviewPatches) {
         setRuntimeErrors([]);
         // Phase 1: one-shot auto-fix if preview errors return after this fix
         if (isFixMode) autoFixArmedRef.current = true;
       }
 
-      if (vmRef.current && isUpdateMode) {
+      if (vmRef.current && isUpdateMode && !shouldReviewPatches) {
         try {
           const diffFiles: Record<string, string> = {};
           Object.entries(cleanData).forEach(([path, content]) => {
@@ -2592,7 +2575,7 @@ function HomeContent() {
         } catch {
           setPreviewKey(prev => prev + 1);
         }
-      } else {
+      } else if (!shouldReviewPatches) {
         setPreviewKey(prev => prev + 1);
       }
 
@@ -2937,6 +2920,7 @@ function HomeContent() {
         if (chatToUpdate) {
           return fetch("/api/history/save", {
             method: "POST",
+            credentials: "include",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(chatToUpdate),
           }).catch(() => console.warn("Failed to sync batch trash to DB"));
@@ -3014,6 +2998,75 @@ function HomeContent() {
       return;
     }
     setChatCollapsed(true);
+  };
+
+  const openEditorFile = (path: string) => {
+    setSelectedFile(path);
+    setOpenTabs((tabs) => (tabs.includes(path) ? tabs : [...tabs, path].slice(-12)));
+    setActiveView("code");
+  };
+
+  const applyPendingPatches = async (selectedPaths: string[]) => {
+    const pending = pendingPatchReview;
+    if (!pending) return;
+    const selected = new Set(selectedPaths.map((p) => (p.startsWith("/") ? p : `/${p}`)));
+    const next: ProjectFiles = { ...(files || {}) };
+    const destroy: string[] = [];
+
+    for (const change of pending.patchSet.changes) {
+      if (!selected.has(change.path)) continue;
+      if (change.kind === "delete") {
+        delete next[change.path];
+        destroy.push(change.path.replace(/^\//, ""));
+      } else if (change.after !== null) {
+        next[change.path] = change.after;
+      }
+    }
+
+    // Include unselected paths from current workspace; merge full cleanData for selected creates/updates already done
+    setFiles(next);
+    setPendingPatchReview(null);
+    setRuntimeErrors([]);
+    if (typeof window !== "undefined") {
+      (window as Window & { _pendingDestroys?: string[] })._pendingDestroys = destroy;
+    }
+
+    if (currentChatId) {
+      const existing = history.find((h) => h.id === currentChatId);
+      if (existing) {
+        const updated = { ...existing, files: next, timestamp: Date.now() };
+        saveHistory(
+          history.map((h) => (h.id === currentChatId ? updated : h)),
+          updated
+        );
+      }
+    }
+
+    if (vmRef.current && pending.isUpdateMode) {
+      try {
+        const create: Record<string, string> = {};
+        for (const change of pending.patchSet.changes) {
+          if (!selected.has(change.path) || change.kind === "delete" || change.after === null) {
+            continue;
+          }
+          create[change.path.replace(/^\//, "")] = change.after;
+        }
+        if (Object.keys(create).length > 0 || destroy.length > 0) {
+          await applyFsDiff(vmRef.current, { create, destroy });
+        }
+      } catch {
+        setPreviewKey((prev) => prev + 1);
+      }
+    } else {
+      setPreviewKey((prev) => prev + 1);
+    }
+
+    const first = selectedPaths[0];
+    if (first) openEditorFile(first.startsWith("/") ? first : `/${first}`);
+  };
+
+  const rejectPendingPatches = () => {
+    setPendingPatchReview(null);
   };
 
   const runMonacoAction = (id: string) => {
@@ -3096,8 +3149,11 @@ function HomeContent() {
         runMonacoAction("editor.action.startFindReplaceAction");
         break;
       case "findInFiles":
-      case "goToFile":
         setExplorerOpen(true);
+        setActiveView("code");
+        break;
+      case "goToFile":
+        setGoToFileOpen(true);
         setActiveView("code");
         break;
       case "selectAll":
@@ -3847,6 +3903,30 @@ function HomeContent() {
         </div>
       )}
 
+      {goToFileOpen && files && (
+        <GoToFileModal
+          files={Object.keys(files).filter(
+            (k) => !k.startsWith("/node_modules") && !k.startsWith("/.next")
+          )}
+          onClose={() => setGoToFileOpen(false)}
+          onPick={(path) => {
+            openEditorFile(path);
+            setGoToFileOpen(false);
+            setExplorerOpen(true);
+          }}
+        />
+      )}
+
+      {pendingPatchReview && (
+        <PatchReviewModal
+          patchSet={pendingPatchReview.patchSet}
+          onReject={rejectPendingPatches}
+          onApply={(paths) => {
+            void applyPendingPatches(paths);
+          }}
+        />
+      )}
+
       {commandPaletteOpen && (
         <div className="absolute inset-0 z-[90] flex items-start justify-center bg-black/50 p-4 pt-[12vh]">
           <div className="w-full max-w-lg rounded-xl border border-[var(--spark-border)] bg-[var(--spark-bg-elevated)] shadow-xl overflow-hidden">
@@ -3906,6 +3986,18 @@ function HomeContent() {
             <p className="text-sm text-gray-400 mb-6">Enter your own API key to bypass limits.</p>
             <div className="space-y-4">
               <input type="password" value={customApiKey} onChange={(e) => saveApiKey(e.target.value)} placeholder="API..." className="w-full bg-gray-950 border border-gray-800 rounded-xl px-4 py-3 text-sm text-white focus:ring-2 focus:ring-blue-500 transition-all outline-none" />
+              <label className="flex items-start gap-3 mb-4 p-3 rounded-xl border border-gray-800 bg-gray-950/50 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoApplyPatches}
+                  onChange={(e) => setAutoApplyPatches(e.target.checked)}
+                  className="mt-1"
+                />
+                <span className="text-sm text-gray-300">
+                  <span className="font-medium text-white">Auto-apply agent patches</span>
+                  <span className="block text-[11px] text-gray-500 mt-0.5">Skip the diff review modal on update/fix runs.</span>
+                </span>
+              </label>
               <button onClick={() => setIsSettingsOpen(false)} className="w-full bg-white text-black font-semibold py-3 rounded-xl hover:bg-gray-200 transition-all active:scale-[0.98] hover:shadow-lg">Save & Close</button>
             </div>
           </div>
@@ -5147,51 +5239,80 @@ function HomeContent() {
 
             <div className="flex-1 w-full min-h-0 flex overflow-hidden relative animate-in fade-in duration-700">
               {/* Explorer — desktop column; mobile overlay drawer */}
-              {explorerOpen && (
-                <>
-                  <button
-                    type="button"
-                    className="md:hidden absolute inset-0 z-30 bg-black/50"
-                    aria-label="Close explorer"
-                    onClick={() => setExplorerOpen(false)}
-                  />
-                  <div className="absolute md:relative z-40 md:z-auto inset-y-0 left-0 w-[min(80vw,220px)] md:w-[220px] shrink-0 flex flex-col border-r border-[var(--spark-border-soft)] bg-[var(--spark-bg-panel)] h-full shadow-xl md:shadow-none">
-                    <div className="px-3 py-2 border-b border-[var(--spark-border-soft)] flex items-center justify-between gap-2">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--spark-text-faint)]">
-                        Explorer
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setExplorerOpen(false)}
-                        className="p-1 text-[var(--spark-text-faint)] hover:text-[var(--spark-text)] hover:bg-white/[0.06] rounded transition-colors"
-                        title="Hide explorer"
-                        aria-label="Hide explorer"
-                      >
-                        <PanelLeftClose className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <div className="flex-1 overflow-y-auto custom-scrollbar py-1">
-                      <FileTree
-                        files={files}
-                        selectedFile={selectedFile}
-                        onSelect={(path) => {
-                          setSelectedFile(path);
-                          setActiveView("code");
-                          if (typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches) {
-                            setExplorerOpen(false);
-                          }
-                        }}
-                      />
-                    </div>
-                  </div>
-                </>
+              {explorerOpen && files && (
+                <FileExplorer
+                  files={files}
+                  selectedFile={selectedFile}
+                  onClose={() => setExplorerOpen(false)}
+                  onSelect={(path) => {
+                    setSelectedFile(path);
+                    setOpenTabs((tabs) =>
+                      tabs.includes(path) ? tabs : [...tabs, path].slice(-12)
+                    );
+                    setActiveView("code");
+                    if (
+                      typeof window !== "undefined" &&
+                      window.matchMedia("(max-width: 767px)").matches
+                    ) {
+                      setExplorerOpen(false);
+                    }
+                  }}
+                />
               )}
 
               {/* Editor / Preview + Terminal column */}
               <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
                 <div className="flex-1 min-h-0 relative bg-[#1e1e1e]">
                   {activeView === "code" ? (
-                    <div className="w-full h-full bg-[#1e1e1e]">
+                    <div className="w-full h-full bg-[#1e1e1e] flex flex-col">
+                      {openTabs.length > 0 && (
+                        <div className="flex items-center gap-0.5 px-1 h-8 shrink-0 border-b border-white/10 bg-[#181818] overflow-x-auto custom-scrollbar">
+                          {openTabs.map((tab) => {
+                            const name = tab.split("/").pop() || tab;
+                            const active = tab === selectedFile;
+                            return (
+                              <div
+                                key={tab}
+                                className={`group flex items-center gap-1 max-w-[160px] h-7 px-2 rounded-t text-[11px] ${
+                                  active
+                                    ? "bg-[#1e1e1e] text-white"
+                                    : "text-gray-400 hover:bg-white/[0.04] hover:text-gray-200"
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  title={tab}
+                                  onClick={() => openEditorFile(tab)}
+                                  className="truncate"
+                                >
+                                  {name}
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Close tab"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setOpenTabs((tabs) => {
+                                      const next = tabs.filter((t) => t !== tab);
+                                      if (selectedFile === tab) {
+                                        const idx = tabs.indexOf(tab);
+                                        const fallback =
+                                          next[Math.max(0, idx - 1)] || next[0] || null;
+                                        setSelectedFile(fallback);
+                                      }
+                                      return next;
+                                    });
+                                  }}
+                                  className="opacity-0 group-hover:opacity-100 p-0.5 rounded hover:bg-white/10"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                      <div className="flex-1 min-h-0">
                       {selectedFile ? (
                         <Editor
                           height="100%"
@@ -5219,9 +5340,53 @@ function HomeContent() {
                           Select a file to edit
                         </div>
                       )}
+                      </div>
                     </div>
                   ) : (
-                    <div className="w-full h-full min-h-0 relative bg-[#0A0C10]">
+                    <div className="w-full h-full min-h-0 relative bg-[#0A0C10] flex flex-col">
+                      <div className="flex items-center gap-1 px-2 h-8 shrink-0 border-b border-white/10 bg-[#12141a]">
+                        <span className="text-[10px] uppercase tracking-wider text-[var(--spark-text-faint)] mr-1">
+                          Device
+                        </span>
+                        {(
+                          [
+                            { id: "full" as const, icon: Monitor, label: "Full" },
+                            { id: "tablet" as const, icon: Tablet, label: "Tablet" },
+                            { id: "mobile" as const, icon: Smartphone, label: "Mobile" },
+                          ]
+                        ).map((d) => {
+                          const Icon = d.icon;
+                          return (
+                          <button
+                            key={d.id}
+                            type="button"
+                            title={d.label}
+                            onClick={() => setPreviewDevice(d.id)}
+                            className={`inline-flex items-center gap-1 px-2 h-6 rounded text-[11px] ${
+                              previewDevice === d.id
+                                ? "bg-white/10 text-white"
+                                : "text-gray-500 hover:text-gray-300"
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                            {d.label}
+                          </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex-1 min-h-0 relative flex items-stretch justify-center bg-[#0A0C10]">
+                      <div
+                        className="relative h-full bg-white transition-[width] duration-200"
+                        style={{
+                          width:
+                            previewDevice === "mobile"
+                              ? "390px"
+                              : previewDevice === "tablet"
+                                ? "768px"
+                                : "100%",
+                          maxWidth: "100%",
+                        }}
+                      >
                       {!activeProfile.webcontainer && files ? (
                         activeProfile.previewKind === "static" &&
                         (files["/index.html"] || files["index.html"]) ? (
@@ -5286,6 +5451,8 @@ function HomeContent() {
                           )}
                         </div>
                       )}
+                      </div>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -5577,16 +5744,38 @@ function HomeContent() {
                         {runtimeErrors.length === 0 ? (
                           <p className="text-[var(--spark-text-faint)]">No problems detected.</p>
                         ) : (
-                          <ul className="space-y-2">
-                            {runtimeErrors.map((err, i) => (
-                              <li
-                                key={i}
-                                className="rounded-md border border-white/10 bg-black/20 px-3 py-2 text-amber-200/90 whitespace-pre-wrap"
+                          <>
+                            <div className="mb-2 flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-[var(--spark-text-muted)]">
+                                {runtimeErrors.length} problem
+                                {runtimeErrors.length === 1 ? "" : "s"}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={loading || isUpdating || isStreaming || isReadOnly || !files}
+                                onClick={() =>
+                                  void handleGenerate({
+                                    mode: "fix",
+                                    skipWarning: true,
+                                    runtimeErrors: [...runtimeErrors],
+                                  })
+                                }
+                                className="inline-flex items-center gap-1.5 px-2.5 h-7 rounded-md text-[11px] font-semibold bg-amber-500/20 text-amber-100 hover:bg-amber-500/30 disabled:opacity-40"
                               >
-                                {err}
-                              </li>
-                            ))}
-                          </ul>
+                                <Wand2 className="w-3.5 h-3.5" /> Fix with AI
+                              </button>
+                            </div>
+                            <ul className="space-y-2">
+                              {runtimeErrors.map((err, i) => (
+                                <li
+                                  key={i}
+                                  className="rounded-md border border-white/10 bg-black/20 px-3 py-2 text-amber-200/90 whitespace-pre-wrap"
+                                >
+                                  {err}
+                                </li>
+                              ))}
+                            </ul>
+                          </>
                         )}
                       </div>
                     )}
