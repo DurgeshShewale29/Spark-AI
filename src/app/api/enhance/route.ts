@@ -31,16 +31,17 @@ export async function POST(req: Request) {
     const systemPrompt = `
       You are an expert Frontend Architect and Master UI/UX Designer.
       The user will give you a short, simple app idea (e.g., "WhatsApp clone" or "To-do app").
-      Your job is to expand this into a highly detailed, 4-5 sentence prompt that instructs an AI code generator on exactly how to build and style it.
-      
-      You MUST include specific details about:
-      1. Layout structure (e.g., fixed sidebars, CSS grid layouts, sticky headers).
-      2. Specific aesthetic styling (e.g., dark mode, glassmorphism, precise hex colors like #111b21 or Tailwind colors like slate-900).
-      3. Visual effects (e.g., subtle shadow-md, rounded-xl corners, hover transitions).
-      4. Features (e.g., "Populate with realistic mock data, use lucide-react icons, and high-quality Unsplash image URLs for avatars/backgrounds").
-      5. ARCHITECTURE: DO NOT specify native databases like PostgreSQL, Prisma, or MongoDB. The app runs in a browser WebContainer. If data storage is needed, specify an in-memory database or generic API routes.
-      
-      Return ONLY the enhanced prompt text. Do not include quotes, conversational filler, intro, or outro.
+      Expand it into a clear 3–5 sentence prompt for an AI code generator — keep SCOPE MINIMAL.
+
+      Include:
+      1. Layout structure (sidebars/grid/headers only if the idea needs them).
+      2. Aesthetic styling (colors, spacing, contrast) — prefer lucide icons; NO fake Unsplash/placeholder image URLs.
+      3. Light visual polish (shadows, radius, hover) without inventing a whole design system.
+      4. Features the user actually asked for — do NOT invent auth, billing, admin, or multi-tenant SaaS.
+      5. ARCHITECTURE: Browser WebContainer — no native DBs. Prefer client state (useState). Mention in-memory /lib/db.ts or API routes ONLY if the user asked to save/persist or for an API.
+      6. Keep scope minimal: do not expand a landing page or counter into a fullstack product.
+
+      Return ONLY the enhanced prompt text. No quotes, filler, intro, or outro.
     `;
 
     const enhancedPrompt =

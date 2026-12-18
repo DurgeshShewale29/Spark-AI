@@ -40,6 +40,7 @@ export async function POST(req: Request) {
       content: content.trim(),
       ruleType: ruleType || mapped.ruleType,
       scope: scope || mapped.scope,
+      enforcement: "suggestion",
       embedding: [],
       isActive: activateNow,
       isDeleted: false,
