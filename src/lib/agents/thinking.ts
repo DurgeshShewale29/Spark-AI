@@ -12,9 +12,15 @@ export function extractThinking(text: string): {
   rest: string;
 } {
   const start = text.indexOf(THINKING_START);
-  const end = text.indexOf(THINKING_END);
-  if (start === -1 || end === -1 || end <= start) {
+  if (start === -1) {
     return { thinking: "", rest: text };
+  }
+  const end = text.indexOf(THINKING_END, start + THINKING_START.length);
+  // Live stream: open marker without close yet — capture partial body
+  if (end === -1) {
+    const thinking = text.slice(start + THINKING_START.length).trim();
+    const rest = text.slice(0, start).trim();
+    return { thinking, rest };
   }
   const thinking = text.slice(start + THINKING_START.length, end).trim();
   const rest = (
