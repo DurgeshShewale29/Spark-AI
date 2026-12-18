@@ -6,8 +6,10 @@ import OpenAI from "openai";
 import {
   GEMINI_MODELS,
   GROQ_MODEL,
+  geminiModelsForTier,
   isGeminiKey,
   isGroqKey,
+  resolveModelTier,
   withGeminiModelFallback,
 } from "@/lib/aiClient";
 import type { ChunkLike } from "./types";
@@ -83,28 +85,34 @@ export class UniversalAIWrapper {
     const key = this.key;
     const signal = this.signal;
     const wantsJson = options.generationConfig?.responseMimeType === "application/json";
+    const tier = resolveModelTier(options.model);
+    const geminiList = geminiModelsForTier(tier);
 
     if (isGeminiKey(key)) {
       return {
         generateContent: async (promptParts: ContentInput) =>
           withAbortSignal(signal, () =>
-            withGeminiModelFallback(key, async (modelName) => {
-              if (signal?.aborted) throw abortError();
-              const genAI = new GoogleGenerativeAI(key);
-              const model = genAI.getGenerativeModel({
-                model: modelName,
-                generationConfig: {
-                  responseMimeType: wantsJson ? "application/json" : undefined,
-                },
-              });
-              return model.generateContent(promptParts as string | Part[], {
-                signal,
-              });
-            })
+            withGeminiModelFallback(
+              key,
+              async (modelName) => {
+                if (signal?.aborted) throw abortError();
+                const genAI = new GoogleGenerativeAI(key);
+                const model = genAI.getGenerativeModel({
+                  model: modelName,
+                  generationConfig: {
+                    responseMimeType: wantsJson ? "application/json" : undefined,
+                  },
+                });
+                return model.generateContent(promptParts as string | Part[], {
+                  signal,
+                });
+              },
+              tier
+            )
           ),
         generateContentStream: async (promptParts: ContentInput) => {
           let lastError: unknown;
-          for (const modelName of GEMINI_MODELS) {
+          for (const modelName of geminiList.length ? geminiList : GEMINI_MODELS) {
             try {
               if (signal?.aborted) throw abortError();
               const genAI = new GoogleGenerativeAI(key);
