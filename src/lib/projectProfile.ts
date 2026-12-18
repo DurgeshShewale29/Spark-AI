@@ -224,7 +224,17 @@ export function detectProfileFromFiles(
     }
   }
 
-  return PRESET_BY_ID.nextjs!;
+  // Ambiguous tree — do not pretend it is Next.js
+  return {
+    id: "unknown",
+    label: "Unknown",
+    language: "unknown",
+    stack: "unknown",
+    packageManager: "other",
+    runCommands: [],
+    previewKind: "unsupported_preview",
+    webcontainer: false,
+  };
 }
 
 export function resolveProjectProfile(options: {
