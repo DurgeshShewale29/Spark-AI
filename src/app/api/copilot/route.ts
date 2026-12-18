@@ -2,10 +2,20 @@ import { NextResponse } from "next/server";
 import { getAvailableApiKey } from "@/lib/apiKeyManager";
 import { completeText } from "@/lib/aiClient";
 import { rateLimit, clientKeyFromRequest } from "@/lib/rateLimit";
+import { currentUser } from "@clerk/nextjs/server";
+import { redactSecrets } from "@/lib/redactSecrets";
 
 export async function POST(req: Request) {
   try {
-    const rl = rateLimit(`copilot:${clientKeyFromRequest(req)}`, 40, 60_000);
+    const user = await currentUser().catch(() => null);
+    if (!user) {
+      return NextResponse.json(
+        { error: "Sign in required for editor autocomplete." },
+        { status: 401 }
+      );
+    }
+
+    const rl = rateLimit(`copilot:${user.id || clientKeyFromRequest(req)}`, 40, 60_000);
     if (!rl.ok) {
       return NextResponse.json(
         { error: "Rate limit exceeded" },
@@ -24,7 +34,7 @@ export async function POST(req: Request) {
       apiKey = getAvailableApiKey();
     } catch (keyErr) {
       const message = keyErr instanceof Error ? keyErr.message : "Invalid API key";
-      return NextResponse.json({ error: message }, { status: 500 });
+      return NextResponse.json({ error: redactSecrets(message) }, { status: 500 });
     }
 
     const prompt = `You are an expert AI coding assistant. I will provide you with the exact code BEFORE the cursor (PREFIX) and the exact code AFTER the cursor (SUFFIX).
@@ -55,8 +65,13 @@ ${suffix}`;
 
     return NextResponse.json({ completion: cleanCompletion });
   } catch (error: unknown) {
-    console.error("Autocomplete error:", error);
-    const message = error instanceof Error ? error.message : "Autocomplete failed";
+    console.error(
+      "Autocomplete error:",
+      redactSecrets(error instanceof Error ? error.message : String(error))
+    );
+    const message = redactSecrets(
+      error instanceof Error ? error.message : "Autocomplete failed"
+    );
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

@@ -5,6 +5,8 @@ import { currentUser } from "@clerk/nextjs/server";
 import { mongoErrorMessage } from "@/lib/mongoErrors";
 import { rateLimit, clientKeyFromRequest } from "@/lib/rateLimit";
 import { requireAdmin } from "@/lib/requireAdmin";
+import { sanitizeHiveRule } from "@/lib/sanitizeHiveRule";
+import { redactSecrets } from "@/lib/redactSecrets";
 
 /**
  * Auto-learn endpoint used by the IDE when the model emits <NEW_RULE>.
@@ -26,9 +28,10 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const { content, category, ruleType, scope } = await req.json();
-    if (!content || typeof content !== "string" || !content.trim()) {
-      return NextResponse.json({ error: "Rule content is required" }, { status: 400 });
+    const { content, category, ruleType, scope, enforcement } = await req.json();
+    const cleaned = sanitizeHiveRule({ content, enforcement });
+    if (!cleaned.ok) {
+      return NextResponse.json({ error: cleaned.error }, { status: 400 });
     }
 
     const admin = await requireAdmin();
@@ -37,10 +40,10 @@ export async function POST(req: Request) {
     await connectToDB();
     const mapped = mapCategoryToRuleFields(category || "auto-learned");
     const newRule = await GlobalRule.create({
-      content: content.trim(),
+      content: cleaned.content,
       ruleType: ruleType || mapped.ruleType,
       scope: scope || mapped.scope,
-      enforcement: "suggestion",
+      enforcement: cleaned.enforcement,
       embedding: [],
       isActive: activateNow,
       isDeleted: false,
@@ -52,7 +55,10 @@ export async function POST(req: Request) {
       pendingReview: !activateNow,
     });
   } catch (error) {
-    console.error("[GLOBAL_RULE_ADD_ERROR]", error);
+    console.error(
+      "[GLOBAL_RULE_ADD_ERROR]",
+      redactSecrets(error instanceof Error ? error.message : String(error))
+    );
     return NextResponse.json(
       { error: mongoErrorMessage(error, "Internal Server Error") },
       { status: 500 }

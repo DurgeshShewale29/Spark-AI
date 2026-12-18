@@ -3,6 +3,8 @@ import { connectToDB } from "@/lib/db";
 import GlobalRule, { mapCategoryToRuleFields } from "@/models/GlobalRule";
 import { requireAdmin } from "@/lib/requireAdmin";
 import { mongoErrorMessage } from "@/lib/mongoErrors";
+import { sanitizeHiveRule } from "@/lib/sanitizeHiveRule";
+import { rateLimit, clientKeyFromRequest } from "@/lib/rateLimit";
 
 // GET: Fetch all rules (admin only)
 export async function GET() {
@@ -31,23 +33,28 @@ export async function POST(req: Request) {
   }
 
   try {
+    const rl = rateLimit(`rules-admin:${clientKeyFromRequest(req)}`, 30, 60_000);
+    if (!rl.ok) {
+      return NextResponse.json(
+        { error: "Too many rule writes." },
+        { status: 429, headers: { "Retry-After": String(rl.retryAfterSec) } }
+      );
+    }
+
     const { content, category, ruleType, scope, enforcement } = await req.json();
-    if (!content) {
-      return NextResponse.json({ error: "Rule content is required" }, { status: 400 });
+    const cleaned = sanitizeHiveRule({ content, enforcement });
+    if (!cleaned.ok) {
+      return NextResponse.json({ error: cleaned.error }, { status: 400 });
     }
 
     await connectToDB();
 
     const mapped = mapCategoryToRuleFields(category);
-    const enf =
-      enforcement === "strict" || enforcement === "suggestion"
-        ? enforcement
-        : "suggestion";
     const newRule = await GlobalRule.create({
-      content: String(content).trim(),
+      content: cleaned.content,
       ruleType: ruleType || mapped.ruleType,
       scope: scope || mapped.scope,
-      enforcement: enf,
+      enforcement: cleaned.enforcement,
       embedding: [],
       isActive: true,
       isDeleted: false,
