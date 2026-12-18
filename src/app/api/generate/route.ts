@@ -252,59 +252,63 @@ export async function POST(req: Request) {
         .join("\n\n");
     }
 
-    // Deterministic context engine — always pass backend contract files
+    // Phase 8 context engine — RAG top-k (+ alwaysInclude / tagged / small-tree heuristic)
     let optimizedFiles = currentFiles;
+    let retrievedContextBlock = "";
+    let ragMetaLine = "";
     if (isUpdateMode && currentFiles) {
       const allPaths = Object.keys(currentFiles);
-      optimizedFiles = {} as Record<string, string>;
-      const alwaysInclude = new Set([
-        "/package.json",
-        "/tailwind.config.js",
-        "/next.config.js",
-        "/postcss.config.js",
-        "/tsconfig.json",
-        "package.json",
-        "tailwind.config.js",
-        "tsconfig.json",
-        "postcss.config.js",
-        "next.config.js",
-      ]);
+      const { retrieveCodeContext, summarizeRetrieval } = await import(
+        "@/lib/codebaseRag"
+      );
+      const ragQuery = [
+        latestUserMessage,
+        Array.isArray(runtimeErrors) ? runtimeErrors.slice(0, 3).join("\n") : "",
+        Array.isArray(findings)
+          ? findings
+              .map((f: { file?: string; message?: string }) =>
+                `${f.file || ""} ${f.message || ""}`.trim()
+              )
+              .join("\n")
+          : "",
+        typeof reviewText === "string" ? reviewText.slice(0, 1500) : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
 
-      allPaths.forEach((path) => {
-        if (alwaysInclude.has(path) || alwaysInclude.has("/" + path)) {
-          optimizedFiles[path] = currentFiles[path];
-          return;
-        }
-        if (
-          path.includes("/api/") ||
-          path.includes("/lib/db") ||
-          path.includes("/lib/") ||
-          path.includes("/types") ||
-          path.includes("/models") ||
-          path.includes("/components/")
-        ) {
-          optimizedFiles[path] = currentFiles[path];
-          return;
-        }
-        const isTagged =
-          taggedFiles &&
-          taggedFiles.some((t: string) =>
-            path.includes(t.replace(/^@/, "").replace(/^\//, ""))
-          );
-        if (isTagged) {
-          optimizedFiles[path] = currentFiles[path];
-          return;
-        }
-        if (allPaths.length <= 20 || path.includes("page.tsx")) {
-          optimizedFiles[path] = currentFiles[path];
-        }
+      const rag = retrieveCodeContext({
+        query: ragQuery || "project overview",
+        files: currentFiles,
+        taggedFiles: Array.isArray(taggedFiles) ? taggedFiles : [],
+        k: allPaths.length > 40 ? 14 : allPaths.length > 20 ? 12 : 10,
+        maxChars: 28_000,
       });
+      retrievedContextBlock = rag.contextBlock;
+      ragMetaLine = summarizeRetrieval(rag);
+      optimizedFiles = { ...rag.files };
+
+      // Small trees: keep previous heuristic breadth so Ask still sees the whole app
+      if (allPaths.length <= 20) {
+        for (const path of allPaths) {
+          optimizedFiles[path] = currentFiles[path]!;
+        }
+      } else {
+        for (const path of allPaths) {
+          if (
+            path.includes("/api/") ||
+            path.includes("/lib/db") ||
+            path.includes("page.tsx")
+          ) {
+            optimizedFiles[path] = currentFiles[path]!;
+          }
+        }
+      }
       console.log(
-        `[CONTEXT ENGINE] Passed ${Object.keys(optimizedFiles).length} critical files to Agent.`
+        `[CONTEXT ENGINE] ${ragMetaLine}; optimizedFiles=${Object.keys(optimizedFiles).length}`
       );
     }
 
-    const fileContextBlock = Object.entries(optimizedFiles || {})
+    const fullOptimizedBlock = Object.entries(optimizedFiles || {})
       .map(
         ([path, content]) =>
           `--- ${path} ---\n${String(content)
@@ -313,6 +317,12 @@ export async function POST(req: Request) {
             .join("\n")}`
       )
       .join("\n\n");
+    // Small trees: full files. Larger trees: RAG chunks (tools/search_code for exact reads).
+    const fileCount = currentFiles ? Object.keys(currentFiles).length : 0;
+    const fileContextBlock =
+      fileCount > 20 && retrievedContextBlock
+        ? retrievedContextBlock
+        : fullOptimizedBlock || retrievedContextBlock;
 
     const askOrPlanPrompt =
       agentMode === "ask"
@@ -450,6 +460,9 @@ INSTRUCTION:
                   `[Agent: Rules] applied ${hiveRulesMeta.strict} strict + ${hiveRulesMeta.suggestions} suggestion Hive directive(s)\n`
                 );
               }
+              if (ragMetaLine) {
+                write(`[Agent: RAG] ${ragMetaLine}\n`);
+              }
 
               const streamResult = await runAgentPipeline({
                 apiKey: currentKey,
@@ -485,6 +498,7 @@ INSTRUCTION:
                 systemPromptBase,
                 finalPromptText: finalPromptText + fixPromptExtra,
                 currentFiles,
+                retrievedContext: retrievedContextBlock,
                 attachedImages,
                 onProgress: (line) => write(line),
                 signal: abortSignal,
