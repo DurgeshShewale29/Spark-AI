@@ -301,10 +301,32 @@ export async function runParallelSpecialists(options: {
     onProgress(
       progressLine("Multitask", "Running Backend + Frontend in parallel…")
     );
-    const [backendGeneratedCode, frontendGeneratedCode] = await Promise.all([
-      runBackend(),
-      runFrontend(),
-    ]);
+    // Phase 9: abort should stop waiting (providers get signal via wrapper)
+    const work = Promise.all([runBackend(), runFrontend()]);
+    const [backendGeneratedCode, frontendGeneratedCode] = signal
+      ? await new Promise<[string, string]>((resolve, reject) => {
+          const onAbort = () => {
+            const err = new Error("Generation stopped by user");
+            err.name = "AbortError";
+            reject(err);
+          };
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener("abort", onAbort, { once: true });
+          work.then(
+            (v) => {
+              signal.removeEventListener("abort", onAbort);
+              resolve(v);
+            },
+            (e) => {
+              signal.removeEventListener("abort", onAbort);
+              reject(e);
+            }
+          );
+        })
+      : await work;
     throwIfAborted(signal);
     onProgress(progressLine("Multitask", "Parallel specialists finished."));
     return { backendGeneratedCode, frontendGeneratedCode };

@@ -32,6 +32,12 @@ import {
   retrieveCodeContext,
   summarizeRetrieval,
 } from "@/lib/codebaseRag";
+import {
+  getCachedPlot,
+  plotCacheKey,
+  setCachedPlot,
+} from "./plotCache";
+import { shouldSkipReviewer } from "./reviewerGate";
 import type {
   AgentMode,
   ArchitecturePlot,
@@ -142,11 +148,13 @@ export async function runAgentPipeline(
   }
 
   const genAI = new UniversalAIWrapper(apiKey, signal);
+  // Phase 9: cheap JSON/lite for router+planner; stronger main for implement/review
   const jsonModel = genAI.getGenerativeModel({
     model: "agent-json",
     generationConfig: { responseMimeType: "application/json" },
   });
   const mainModel = genAI.getGenerativeModel({ model: "agent-main" });
+  const askModel = genAI.getGenerativeModel({ model: "ask-lite" });
 
   let debugFindings: DebugFinding[] = normalizeFindings(rawFindings);
   if (
@@ -208,7 +216,7 @@ ${generateMode === "debug" || agentMode === "debug" ? "DEBUG MODE" : "FIX MODE"}
       .slice(0, 60)
       .join("\n");
     return runChatAgent({
-      model: mainModel,
+      model: askModel,
       finalPromptText: `${ASK_SYSTEM}
 
 ${fixAugmentedPrompt}
@@ -278,7 +286,7 @@ USER INTENT: ask / explain. Markdown only. NO file XML.`,
   // Ask/plan never treat as conversation rebuild — ask already returned
   if (router.scope === "conversation" && agentMode !== "plan") {
     return runChatAgent({
-      model: mainModel,
+      model: askModel,
       finalPromptText: fixAugmentedPrompt,
       onProgress,
     });
@@ -298,22 +306,40 @@ USER INTENT: ask / explain. Markdown only. NO file XML.`,
       progressLine("Planner", `Using accepted plot: ${plot.title}`)
     );
   } else {
-    plot = await runPlannerAgent({
-      model: jsonModel,
-      latestUserMessage: isRepair
-        ? `${generateMode === "debug" || agentMode === "debug" ? "DEBUG" : "FIX"} plot: minimal patches for:\n${
-            generateMode === "debug" || agentMode === "debug"
-              ? formatFindingsForPrompt(debugFindings.slice(0, 8))
-              : runtimeErrors.slice(0, 5).join("\n")
-          }`
+    const cacheKey = plotCacheKey({
+      prompt: isRepair
+        ? `${generateMode}: ${runtimeErrors.slice(0, 2).join(" | ")}`
         : latestUserMessage,
       framework,
+      stackMode: projectProfile?.stack,
+      customStack: projectProfile?.label,
       isUpdateMode: isRepair ? true : isUpdateMode,
-      router,
-      conversationTranscript,
-      onProgress,
-      projectProfile,
     });
+    const cached = !isRepair ? getCachedPlot(cacheKey) : null;
+    if (cached) {
+      plot = cached;
+      onProgress(
+        progressLine("Planner", `Cache hit — reusing plot: ${plot.title}`)
+      );
+    } else {
+      plot = await runPlannerAgent({
+        model: jsonModel,
+        latestUserMessage: isRepair
+          ? `${generateMode === "debug" || agentMode === "debug" ? "DEBUG" : "FIX"} plot: minimal patches for:\n${
+              generateMode === "debug" || agentMode === "debug"
+                ? formatFindingsForPrompt(debugFindings.slice(0, 8))
+                : runtimeErrors.slice(0, 5).join("\n")
+            }`
+          : latestUserMessage,
+        framework,
+        isUpdateMode: isRepair ? true : isUpdateMode,
+        router,
+        conversationTranscript,
+        onProgress,
+        projectProfile,
+      });
+      if (!isRepair) setCachedPlot(cacheKey, plot);
+    }
 
     // Prefer resolved profile fields when planner omitted them
     if (projectProfile) {
@@ -584,6 +610,24 @@ ${
 
   throwIfAborted(signal);
 
+  const skipReview = shouldSkipReviewer({
+    router,
+    plot,
+    backendGeneratedCode,
+    frontendGeneratedCode,
+    isUpdateMode,
+  });
+  if (skipReview.skip) {
+    onProgress(
+      progressLine("Reviewer", `Skipped — ${skipReview.reason}`)
+    );
+    const merged =
+      `${backendGeneratedCode || ""}\n${frontendGeneratedCode || ""}`.trim() ||
+      frontendGeneratedCode ||
+      backendGeneratedCode;
+    return textStream(merged);
+  }
+
   return runReviewerAgent({
     model: mainModel,
     plot,
@@ -591,6 +635,7 @@ ${
     frontendGeneratedCode,
     onProgress,
     projectProfile,
+    signal,
   });
 }
 

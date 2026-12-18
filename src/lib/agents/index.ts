@@ -62,6 +62,13 @@ export {
   EMBED_DIM,
 } from "@/lib/codebaseRag";
 export {
+  plotCacheKey,
+  getCachedPlot,
+  setCachedPlot,
+  clearPlotCache,
+} from "./plotCache";
+export { shouldSkipReviewer, countFileStarts } from "./reviewerGate";
+export {
   runToolOrchestrator,
   runParallelSpecialists,
   throwIfAborted,
