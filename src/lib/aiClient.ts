@@ -9,8 +9,47 @@ export const GEMINI_MODELS = [
   "gemini-flash-latest",
 ] as const;
 
+/** Phase 9 — cheaper tier for Ask / Plan / router JSON. */
+export const GEMINI_LITE_MODELS = [
+  "gemini-3.5-flash-lite",
+  "gemini-flash-latest",
+  "gemini-2.5-flash",
+] as const;
+
+/** Stronger / default tier for Agent implement + Reviewer. */
+export const GEMINI_AGENT_MODELS = [
+  "gemini-2.5-flash",
+  "gemini-3.8-flash",
+  "gemini-3.5-flash-lite",
+  "gemini-flash-latest",
+] as const;
+
+export type ModelTier = "lite" | "agent";
+
 export const GEMINI_MODEL = GEMINI_MODELS[0];
 export const GROQ_MODEL = "llama-3.3-70b-versatile";
+/** Slightly smaller Groq model label kept same — Groq free tier is one versatile model. */
+export const GROQ_LITE_MODEL = GROQ_MODEL;
+
+/** Map wrapper model labels → tier. */
+export function resolveModelTier(modelLabel?: string): ModelTier {
+  const m = (modelLabel || "").toLowerCase();
+  if (
+    m.includes("lite") ||
+    m.includes("json") ||
+    m.includes("ask") ||
+    m.includes("plan") ||
+    m.includes("router") ||
+    m.includes("planner")
+  ) {
+    return "lite";
+  }
+  return "agent";
+}
+
+export function geminiModelsForTier(tier: ModelTier): readonly string[] {
+  return tier === "lite" ? GEMINI_LITE_MODELS : GEMINI_AGENT_MODELS;
+}
 
 export function isGeminiKey(key: string) {
   return key.startsWith("AIza");
@@ -34,10 +73,12 @@ function isRetryableModelError(message: string) {
 /** Try Gemini models in order until one succeeds. */
 export async function withGeminiModelFallback<T>(
   apiKey: string,
-  run: (modelName: string) => Promise<T>
+  run: (modelName: string) => Promise<T>,
+  tier: ModelTier = "agent"
 ): Promise<T> {
   let lastError: unknown;
-  for (const modelName of GEMINI_MODELS) {
+  const models = geminiModelsForTier(tier);
+  for (const modelName of models) {
     try {
       return await run(modelName);
     } catch (err) {
