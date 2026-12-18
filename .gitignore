@@ -46,3 +46,6 @@ next-env.d.ts
 # local planning / scratch
 /plan.md
 *.local.md
+
+# Phase 15 local runtime bridge sync output
+.spark-bridge-work/
