@@ -4,7 +4,7 @@ Living document: **what we use, for what, and why not the alternatives.**
 Update this file whenever a phase ships or a major stack choice changes.  
 Roadmap checklists live in `plan.md` (local); this file is the **why** companion for the whole product.
 
-**Last updated:** 2026-12-18 (Phases **1–10** Done & verified; **6C** deferred → Phase 15)
+**Last updated:** 2026-12-18 (Phases **1–12** Done & verified; **6C** deferred → Phase 15)
 
 ---
 
@@ -147,6 +147,8 @@ Prompt + mode → Router → Planner (plot)
 | **8** Codebase RAG | Done | Chunk → local-embed → top-k; `[Agent: RAG]` | Fake Hive vectors; dumping all files |
 | **9** Reliability / cost / speed | Done | Plot LRU cache; skip tiny Reviewer; lite vs agent models; stream cancel abort | Always paying full Reviewer + same model for Ask |
 | **10** Cloud hardiness | Done | Mongo health API + banner; revision conflicts; editor saves; Pusher singleton | Silent cloud failures; editors couldn’t persist |
+| **11** Tests & CI gates | Done | Router/planner normalizers + vitest; streamParser edges; CI workflow; smoke scripts | Manual-only regression catching |
+| **12** IDE UX depth | Done | Diff-before-apply; editor tabs; Go to File; preview devices; Problems→Fix; FileExplorer extract | Blind apply; monolith explorer |
 
 ### 4.6 Phase 9 — cost / cancel
 
@@ -166,12 +168,29 @@ Prompt + mode → Router → Planner (plot)
 | **Editors** | Collaborator `editor` role can save without stealing ownership |
 | **Pusher** | Singleton client + connection state + presence auth (`presence-project-*`) |
 
+### 4.8 Phase 11 — tests / CI
+
+| | |
+|--|--|
+| **Normalizers** | `normalizeRouterResult` / `normalizePlannerPlot` unit-tested without LLM |
+| **Stream parser** | Truncated `FILE_START`, incomplete markers covered |
+| **CI** | `.github/workflows/ci.yml` — lint + `test:ci` + build |
+| **Smoke** | `npm run smoke:phase1112` / `smoke:deep` (live server) |
+
+### 4.9 Phase 12 — IDE UX
+
+| | |
+|--|--|
+| **Patch review** | Update/Fix/Debug → diff modal before workspace apply |
+| **Tabs + Go to File** | Multi-tab editor; Ctrl+P fuzzy picker |
+| **Preview devices** | Full / tablet / mobile width presets |
+| **Problems → Fix** | Fix with AI from the Problems panel |
+| **Extract** | `FileExplorer`, `PatchReviewModal`, `GoToFileModal`, `patchReview.ts` |
+
 ### Upcoming (candidates)
 
 | Phase | Intent | Notes |
 |-------|--------|-------|
-| **11** Tests & CI gates | Expand vitest + smoke in CI | Prevent mode/tool regressions |
-| **12** IDE UX depth | Diff-before-apply, split `page.tsx` | Trust + maintainability |
 | **13** Templates / memory / checkpoints | Minimal starters; per-project prefs | Faster starts without forced DB |
 | **14** Security | Rate limits, secret scan, rule sanitize | Public generate needs guardrails |
 | **15** Remote runtimes | True non-JS preview (**implements 6C**) | Completes “any language” |
@@ -183,10 +202,13 @@ Prompt + mode → Router → Planner (plot)
 
 ```
 src/app/page.tsx              IDE shell (chat, WC boot, Fix/Hive/dep UI)
+src/components/ide/           FileExplorer, PatchReviewModal, GoToFileModal
+src/lib/patchReview.ts        Diff-before-apply patch set helpers
 src/app/api/generate/         Main agent entry
 src/app/api/rules/            Hive CRUD
 src/app/admin/                Hive admin UI
 src/lib/agents/               Pipeline, tools, orchestrator, specialists
+.github/workflows/ci.yml      Lint + vitest + build
 src/lib/codebaseRag.ts        Phase 8 RAG
 src/lib/terminalErrors.ts     Phase 1 compile capture
 src/lib/projectProfile.ts     Stack profiles
