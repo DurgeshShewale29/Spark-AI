@@ -323,6 +323,14 @@ Spark-AI/
 - **Admin:** privileged chat routes require admin checks.
 - **Branding:** product UI uses Spark naming; avoid third-party IDE brand names in user-facing copy.
 
+### Bugbot (GitHub PR review)
+
+[Cursor Bugbot](https://cursor.com/bugbot) reviews **this repository’s pull requests** (bugs, security, quality). It is **not** the in-app pipeline Reviewer or Debug/Fix UI.
+
+1. Connect GitHub under [Integrations](https://cursor.com/dashboard/integrations), then open **Bugbot** in [Automations](https://cursor.com/dashboard/automations) and turn on `DurgeshShewale29/Spark-AI`.
+2. Project rules live in [`.cursor/BUGBOT.md`](./.cursor/BUGBOT.md) (editor `.mdc` rules do not apply to Bugbot).
+3. Manual trigger on a PR: comment `bugbot run` or `cursor review` (add `verbose=true` for rule/debug logs).
+
 ---
 
 ## License
