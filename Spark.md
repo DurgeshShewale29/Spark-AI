@@ -4,7 +4,7 @@ Living document: **what we use, for what, and why not the alternatives.**
 Update this file whenever a phase ships or a major stack choice changes.  
 Roadmap checklists live in `plan.md` (local); this file is the **why** companion for the whole product.
 
-**Last updated:** 2026-12-18 (Phases **1–16** Done & verified; **6C** via local runtime bridge; **Bugbot** rules in `.cursor/BUGBOT.md`)
+**Last updated:** 2026-12-18 (Phases **1–16** Done & verified — BE `smoke:phase1316` + UI recheck; **6C** via local runtime bridge; **Bugbot** rules in `.cursor/BUGBOT.md`)
 
 ---
 
@@ -16,7 +16,7 @@ Spark is a **browser IDE shell** (chat + explorer + Monaco + terminal + preview)
 |----|--------|
 | In-browser agent IDE | Desktop IDE replacement |
 | Closed-loop fix/debug on a file map | External cloud Agent SDK / MCP host |
-| WebContainer preview for JS stacks | Full remote sandbox for every language (yet — Phase 15) |
+| WebContainer preview for JS stacks | Hosted multi-lang fleet (local bridge + ZIP/CSB/StackBlitz cover non-JS) |
 
 **Naming rule:** never put third-party IDE brand names in Spark UI, prompts, or user-facing docs — describe behavior in Spark’s own words.
 
@@ -142,7 +142,7 @@ Prompt + mode → Router → Planner (plot)
 | **4** Tools + orchestrator | Done | Tool loop on file map; verify rounds | Dumping entire tree every turn doesn’t scale |
 | **5** UX + cancel | Done | Stop aborts provider work; thinking/timeline UX | Fake cancel that leaves servers burning |
 | **6A/6B** Stack + thinking | Done | Profiles, stack implementer, live thinking, static HTML preview | Pretending Python boots in WC |
-| **6C** Remote run | Done (Phase 15) | Local bridge + ZIP/StackBlitz/CSB fallbacks | Needs real remote/runtime bridge |
+| **6C** Remote run | Done (Phase 15) | Local bridge + ZIP/StackBlitz/CSB fallbacks | Always-on hosted multi-lang VMs (cost) |
 | **7** Restraint + Hive hygiene | Done | needsApi/DB, confirm rules/deps, suggestion vs strict | Forced fullstack + silent Hive |
 | **8** Codebase RAG | Done | Chunk → local-embed → top-k; `[Agent: RAG]` | Fake Hive vectors; dumping all files |
 | **9** Reliability / cost / speed | Done | Plot LRU cache; skip tiny Reviewer; lite vs agent models; stream cancel abort | Always paying full Reviewer + same model for Ask |
@@ -242,7 +242,7 @@ src/lib/codebaseRag.ts        Phase 8 RAG
 src/lib/terminalErrors.ts     Phase 1 compile capture
 src/lib/projectProfile.ts     Stack profiles
 src/models/                   Mongo schemas (ChatHistory, GlobalRule, …)
-scripts/smoke-*.mjs           Manual smokes (restraint, RAG, …)
+scripts/smoke-*.mjs           Manual smokes (restraint, RAG, phase1316, …)
 plan.md                       Phase checklists (gitignored locally)
 Spark.md                      This decision log (keep in git)
 ```
