@@ -20,7 +20,9 @@ const ChatHistorySchema = new mongoose.Schema({
   isDeleted: { type: Boolean, default: false }, 
   isShared: { type: Boolean, default: false }, 
   collaborators: { type: [CollaboratorSchema], default: [] }, // 🚀 NEW: Array to store invited team members
-  timestamp: { type: Number, required: true }
+  timestamp: { type: Number, required: true },
+  /** Phase 10 — optimistic concurrency for conflict-safe cloud saves */
+  revision: { type: Number, default: 0 },
 });
 
 // Ensure that each user can only have one unique chat per ID
