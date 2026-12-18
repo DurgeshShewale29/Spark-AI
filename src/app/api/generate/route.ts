@@ -402,7 +402,18 @@ INSTRUCTION:
     // Stream immediately so agent progress reaches the client while specialists run
     // (avoids proxy / undici headers timeout during long multi-agent work).
     const keys = API_KEYS.slice(0, 10);
-    const abortSignal = req.signal;
+    // Phase 9 — own controller so stream.cancel() also frees in-flight LLM work
+    const runAbort = new AbortController();
+    const onReqAbort = () => {
+      try {
+        runAbort.abort();
+      } catch {
+        /* ignore */
+      }
+    };
+    if (req.signal.aborted) onReqAbort();
+    else req.signal.addEventListener("abort", onReqAbort, { once: true });
+    const abortSignal = runAbort.signal;
     const stream = new ReadableStream({
       async start(controller) {
         const encoder = new TextEncoder();
@@ -541,7 +552,11 @@ INSTRUCTION:
         }
       },
       cancel() {
-        /* client disconnect / AbortController — req.signal already aborted */
+        try {
+          runAbort.abort();
+        } catch {
+          /* ignore */
+        }
       },
     });
 
