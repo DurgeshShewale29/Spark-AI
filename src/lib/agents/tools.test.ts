@@ -71,4 +71,21 @@ describe("file tools", () => {
     expect(executeTool(ctx, { action: "get_runtime_errors" })).toMatch(/boom/);
     expect(executeTool(ctx, { action: "finish", summary: "done" })).toBe("done");
   });
+
+  it("search_code retrieves relevant chunks", () => {
+    const ctx: ToolContext = {
+      files: {
+        "/app/page.tsx": "export default function Page() { return <h1>Hi</h1>; }",
+        "/lib/db.ts": "export function saveNote() {}",
+      },
+      plot: emptyPlot,
+      runtimeErrors: [],
+      dirtyPaths: new Set(),
+    };
+    const out = executeTool(ctx, {
+      action: "search_code",
+      query: "saveNote database",
+    });
+    expect(out).toMatch(/db\.ts|saveNote/);
+  });
 });

@@ -1,8 +1,10 @@
 import type { ArchitecturePlot } from "./types";
+import { retrieveCodeContext } from "@/lib/codebaseRag";
 
 export type ToolName =
   | "list_files"
   | "read_file"
+  | "search_code"
   | "apply_patch"
   | "update_plot"
   | "get_runtime_errors"
@@ -12,6 +14,8 @@ export type ToolCall = {
   action: ToolName;
   path?: string;
   content?: string;
+  /** search_code query (falls back to summary) */
+  query?: string;
   plot?: Partial<ArchitecturePlot>;
   summary?: string;
 };
@@ -36,6 +40,7 @@ export function normalizePath(path: string): string {
 const ALLOWED_ACTIONS = new Set<ToolName>([
   "list_files",
   "read_file",
+  "search_code",
   "apply_patch",
   "update_plot",
   "get_runtime_errors",
@@ -55,12 +60,33 @@ export function normalizeToolCall(raw: unknown): ToolCall {
     action,
     path: typeof rec.path === "string" ? rec.path : undefined,
     content: typeof rec.content === "string" ? rec.content : undefined,
+    query: typeof rec.query === "string" ? rec.query : undefined,
     plot:
       rec.plot && typeof rec.plot === "object"
         ? (rec.plot as ToolCall["plot"])
         : undefined,
     summary: typeof rec.summary === "string" ? rec.summary : undefined,
   };
+}
+
+/** Phase 8: semantic/lexical search over the in-memory project. */
+export function searchCode(
+  files: Record<string, string>,
+  query: string,
+  k = 6
+): string {
+  const q = (query || "").trim();
+  if (!q) return "ERROR: search_code requires query";
+  const result = retrieveCodeContext({
+    query: q,
+    files,
+    k,
+    maxChars: 14_000,
+  });
+  if (!result.chunks.length) {
+    return `No chunks matched for: ${q}\nHint: try list_files / read_file for exact paths.`;
+  }
+  return result.contextBlock;
 }
 
 export function listFiles(files: Record<string, string>, prefix = ""): string[] {
@@ -144,6 +170,18 @@ export function getRuntimeErrors(errors: string[]): string {
     .join("\n\n");
 }
 
+/** Emit FILE_START blocks for dirty paths (WebContainer apply path). */
+export function dirtyFilesToXml(ctx: ToolContext): string {
+  const paths = [...ctx.dirtyPaths].sort();
+  if (!paths.length) return "";
+  return paths
+    .map(
+      (p) =>
+        `<FILE_START path="${p}">\n${ctx.files[p] ?? ""}\n</FILE_END>`
+    )
+    .join("\n");
+}
+
 export function executeTool(ctx: ToolContext, call: ToolCall): string {
   switch (call.action) {
     case "list_files":
@@ -151,6 +189,12 @@ export function executeTool(ctx: ToolContext, call: ToolCall): string {
     case "read_file":
       if (!call.path) return "ERROR: read_file requires path";
       return readFile(ctx.files, call.path);
+    case "search_code":
+      return searchCode(
+        ctx.files,
+        call.query || call.summary || call.path || "",
+        6
+      );
     case "apply_patch":
       if (!call.path) return "ERROR: apply_patch requires path";
       return applyPatch(ctx, call.path, call.content ?? "");
@@ -165,31 +209,21 @@ export function executeTool(ctx: ToolContext, call: ToolCall): string {
   }
 }
 
-/** Emit FILE_START blocks for dirty paths (WebContainer apply path). */
-export function dirtyFilesToXml(ctx: ToolContext): string {
-  const paths = [...ctx.dirtyPaths].sort();
-  if (!paths.length) return "";
-  return paths
-    .map(
-      (p) =>
-        `<FILE_START path="${p}">\n${ctx.files[p] ?? ""}\n</FILE_END>`
-    )
-    .join("\n");
-}
-
 export const TOOL_ORCHESTRATOR_SYSTEM = `You are Spark's file-map orchestrator.
 You edit an in-memory project using tools. Prefer the smallest surgical patches.
 
 Respond with ONLY a JSON object (no markdown fences):
 {
-  "action": "list_files" | "read_file" | "apply_patch" | "update_plot" | "get_runtime_errors" | "finish",
+  "action": "list_files" | "read_file" | "search_code" | "apply_patch" | "update_plot" | "get_runtime_errors" | "finish",
   "path": optional string,
+  "query": optional string (required for search_code),
   "content": optional full file contents (required for apply_patch),
   "plot": optional partial architecture plot,
   "summary": optional string (for finish)
 }
 
 Rules:
+- Prefer RELEVANT CODE snippets when provided; use search_code to find more; use read_file for exact full-file contents
 - list_files / read_file before editing unfamiliar files
 - apply_patch writes the FULL file contents for that path
 - Touch only files needed for the user request
