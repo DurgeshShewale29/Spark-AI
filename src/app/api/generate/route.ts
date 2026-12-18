@@ -162,37 +162,72 @@ export async function POST(req: Request) {
 
     const latestUserMessage = latestForProfile;
 
-    // Hive Mind rules
+    // Hive Mind rules (Phase 7: suggestions by default; strict only when enforcement=strict)
     let globalRulesText = "";
+    let hiveRulesMeta = { strict: 0, suggestions: 0 };
     try {
       await connectToDB();
-      const projectRules = await GlobalRule.find({
+      type HiveRuleDoc = {
+        content: string;
+        enforcement?: string;
+        ruleType: string;
+      };
+      const projectRules = (await GlobalRule.find({
         ruleType: "project-directive",
         isActive: true,
         isDeleted: false,
-      });
-      const learnedRules = await GlobalRule.find({
+      })
+        .sort({ createdAt: -1 })
+        .limit(20)
+        .lean()) as HiveRuleDoc[];
+      const learnedRules = (await GlobalRule.find({
         ruleType: "auto-learned",
         isActive: true,
         isDeleted: false,
       })
         .sort({ createdAt: -1 })
-        .limit(12);
+        .limit(8)
+        .lean()) as HiveRuleDoc[];
 
-      if (projectRules.length > 0 || learnedRules.length > 0) {
-        globalRulesText = `\n\nHIVE MIND KNOWLEDGE BASE (CRITICAL):\nYou MUST obey these rules:\n`;
-        if (projectRules.length > 0) {
+      const promptLower = latestUserMessage.toLowerCase();
+      const relevant = (r: HiveRuleDoc) => {
+        const words = r.content
+          .toLowerCase()
+          .split(/\W+/)
+          .filter((w) => w.length > 4)
+          .slice(0, 8);
+        if (!words.length) return true;
+        return words.some((w) => promptLower.includes(w));
+      };
+
+      const strictRules = [...projectRules, ...learnedRules]
+        .filter((r) => (r.enforcement || "suggestion") === "strict")
+        .filter(relevant)
+        .slice(0, 6);
+      const suggestionRules = [...projectRules, ...learnedRules]
+        .filter((r) => (r.enforcement || "suggestion") !== "strict")
+        .filter(relevant)
+        .slice(0, 10);
+
+      hiveRulesMeta = {
+        strict: strictRules.length,
+        suggestions: suggestionRules.length,
+      };
+
+      if (strictRules.length > 0 || suggestionRules.length > 0) {
+        globalRulesText = `\n\nHIVE MIND RULES (Phase 7):\n`;
+        if (strictRules.length > 0) {
           globalRulesText +=
-            `\n[STATIC PROJECT DIRECTIVES]:\n` +
-            projectRules.map((r: { content: string }) => `- ${r.content}`).join("\n");
+            `\n[STRICT — you MUST obey]:\n` +
+            strictRules.map((r) => `- ${r.content}`).join("\n");
         }
-        if (learnedRules.length > 0) {
+        if (suggestionRules.length > 0) {
           globalRulesText +=
-            `\n[AUTO-LEARNED RULES]:\n` +
-            learnedRules.map((r: { content: string }) => `- ${r.content}`).join("\n");
+            `\n[SUGGESTIONS — prefer when relevant; do NOT invent DB/auth/API just to satisfy these]:\n` +
+            suggestionRules.map((r) => `- ${r.content}`).join("\n");
         }
         console.log(
-          `[API] Hive Mind: ${projectRules.length} directives, ${learnedRules.length} learned rules`
+          `[API] Hive Mind: ${strictRules.length} strict, ${suggestionRules.length} suggestions`
         );
       }
     } catch (dbErr) {
@@ -323,7 +358,7 @@ RULES:
 2. JSON FILES: ALWAYS rewrite completely — never patch.
 3. <UPDATE> FALLBACK: ONLY for MASSIVE (300+ line) files with <REPLACE start="X" end="Y">.
 4. ORPHANED FILE DELETION: <DELETE path="/path/to/old/file.ts" />
-5. AUTO-LEARNING: If fixing an error, output: <NEW_RULE>When doing X, ensure Y to prevent Z.</NEW_RULE>`
+5. OPTIONAL LEARNING: If a durable coding lesson helps, you MAY output <NEW_RULE>…</NEW_RULE> — the user will confirm before it is saved. Do not invent product rules.`
         : `${systemPromptBase}
 
 CREATE MODE: Empty workspace. Building from scratch for stack "${resolvedProfile.label}" (${resolvedProfile.language}).
@@ -335,9 +370,10 @@ INSTRUCTION:
 1. Generate a coherent project for this stack (not a different language).
 2. Every file MUST use <FILE_START path="/path">...</FILE_END>.
 3. Do NOT use markdown code blocks for project files.
-4. Follow idiomatic paths for ${resolvedProfile.stack}. For Next.js only: /app/page.tsx, /app/api/[name]/route.ts.
+4. Follow idiomatic paths for ${resolvedProfile.stack}. For Next.js: /app/page.tsx; add /app/api and /lib/db.ts ONLY if the user asked for API/persistence.
 5. For WebContainer JS presets: do NOT emit auto-injected configs (tailwind, postcss, tsconfig, next.config, layout).
-6. For non-preview stacks: include README.md with run commands: ${(resolvedProfile.runCommands || []).join(" ; ")}`);
+6. For non-preview stacks: include README.md with run commands: ${(resolvedProfile.runCommands || []).join(" ; ")}
+7. RESTRAINT: Do not invent databases, auth, or SaaS backends the user did not request. Prefer client state for simple demos.`);
 
     const fixPromptExtra =
       generateMode === "fix" && errorList.length > 0
@@ -356,89 +392,142 @@ INSTRUCTION:
     // Stream immediately so agent progress reaches the client while specialists run
     // (avoids proxy / undici headers timeout during long multi-agent work).
     const keys = API_KEYS.slice(0, 10);
+    const abortSignal = req.signal;
     const stream = new ReadableStream({
       async start(controller) {
         const encoder = new TextEncoder();
-        const write = (text: string) => {
-          if (text) controller.enqueue(encoder.encode(text));
+        let closed = false;
+        const safeClose = () => {
+          if (closed) return;
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            /* already closed */
+          }
         };
+        const write = (text: string) => {
+          if (!text || closed) return;
+          if (abortSignal.aborted) {
+            const err = new Error("Generation stopped by user");
+            err.name = "AbortError";
+            throw err;
+          }
+          controller.enqueue(encoder.encode(text));
+        };
+
+        const onAbort = () => {
+          try {
+            if (!closed) {
+              controller.enqueue(
+                encoder.encode("\n[Agent: Pipeline] Stopped by user.\n")
+              );
+            }
+          } catch {
+            /* ignore */
+          }
+          safeClose();
+        };
+        abortSignal.addEventListener("abort", onAbort);
 
         let lastErrorDetails = "";
         let succeeded = false;
 
-        for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
-          const currentKey = keys[keyIndex]!;
-          try {
-            write(
-              generateMode === "fix"
-                ? `[Agent: Pipeline] Starting fix run (key ${keyIndex + 1}/${keys.length})…\n`
-                : generateMode === "debug" || agentMode === "debug"
-                  ? `[Agent: Pipeline] Starting debug/review fix run (key ${keyIndex + 1}/${keys.length})…\n`
-                  : `[Agent: Pipeline] Starting ${agentMode} run (key ${keyIndex + 1}/${keys.length})…\n`
-            );
-
-            const streamResult = await runAgentPipeline({
-              apiKey: currentKey,
-              framework: frameworkId,
-              isUpdateMode:
-                generateMode === "fix" || generateMode === "debug"
-                  ? true
-                  : isUpdateMode,
-              generateMode,
-              agentMode,
-              seedPlot: normalizeSeedPlot(seedPlot),
-              projectProfile: {
-                id: String(resolvedProfile.id),
-                label: String(resolvedProfile.label),
-                language: String(resolvedProfile.language),
-                stack: String(resolvedProfile.stack),
-                packageManager: String(resolvedProfile.packageManager),
-                runCommands: Array.isArray(resolvedProfile.runCommands)
-                  ? resolvedProfile.runCommands.map(String)
-                  : [],
-                previewKind: resolvedProfile.previewKind as
-                  | "webcontainer"
-                  | "terminal_only"
-                  | "static"
-                  | "unsupported_preview",
-                webcontainer: !!resolvedProfile.webcontainer,
-              },
-              runtimeErrors: errorList,
-              debugFindings: findings,
-              reviewText: typeof reviewText === "string" ? reviewText : "",
-              latestUserMessage,
-              conversationTranscript,
-              systemPromptBase,
-              finalPromptText: finalPromptText + fixPromptExtra,
-              currentFiles,
-              attachedImages,
-              onProgress: (line) => write(line),
-            });
-
-            for await (const chunk of streamResult.stream) {
-              write(chunk.text());
-            }
-            succeeded = true;
-            break;
-          } catch (e: unknown) {
-            lastErrorDetails = e instanceof Error ? e.message : String(e);
-            if (isRetryableKeyError(lastErrorDetails) && keyIndex < keys.length - 1) {
+        try {
+          for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
+            if (abortSignal.aborted) break;
+            const currentKey = keys[keyIndex]!;
+            try {
               write(
-                `[Agent: Pipeline] Key failed (${lastErrorDetails.slice(0, 120)}). Trying next key…\n`
+                generateMode === "fix"
+                  ? `[Agent: Pipeline] Starting fix run (key ${keyIndex + 1}/${keys.length})…\n`
+                  : generateMode === "debug" || agentMode === "debug"
+                    ? `[Agent: Pipeline] Starting debug/review fix run (key ${keyIndex + 1}/${keys.length})…\n`
+                    : `[Agent: Pipeline] Starting ${agentMode} run (key ${keyIndex + 1}/${keys.length})…\n`
               );
-              continue;
-            }
-            write(
-              `\n[Agent: Pipeline] Failed: ${lastErrorDetails.slice(0, 300)}\n`
-            );
-            break;
-          }
-        }
+              if (hiveRulesMeta.strict + hiveRulesMeta.suggestions > 0) {
+                write(
+                  `[Agent: Rules] applied ${hiveRulesMeta.strict} strict + ${hiveRulesMeta.suggestions} suggestion Hive directive(s)\n`
+                );
+              }
 
-        if (!succeeded && !lastErrorDetails) {
-          write("\n[Agent: Pipeline] Multi-agent pipeline failed. Check API keys.\n");
+              const streamResult = await runAgentPipeline({
+                apiKey: currentKey,
+                framework: frameworkId,
+                isUpdateMode:
+                  generateMode === "fix" || generateMode === "debug"
+                    ? true
+                    : isUpdateMode,
+                generateMode,
+                agentMode,
+                seedPlot: normalizeSeedPlot(seedPlot),
+                projectProfile: {
+                  id: String(resolvedProfile.id),
+                  label: String(resolvedProfile.label),
+                  language: String(resolvedProfile.language),
+                  stack: String(resolvedProfile.stack),
+                  packageManager: String(resolvedProfile.packageManager),
+                  runCommands: Array.isArray(resolvedProfile.runCommands)
+                    ? resolvedProfile.runCommands.map(String)
+                    : [],
+                  previewKind: resolvedProfile.previewKind as
+                    | "webcontainer"
+                    | "terminal_only"
+                    | "static"
+                    | "unsupported_preview",
+                  webcontainer: !!resolvedProfile.webcontainer,
+                },
+                runtimeErrors: errorList,
+                debugFindings: findings,
+                reviewText: typeof reviewText === "string" ? reviewText : "",
+                latestUserMessage,
+                conversationTranscript,
+                systemPromptBase,
+                finalPromptText: finalPromptText + fixPromptExtra,
+                currentFiles,
+                attachedImages,
+                onProgress: (line) => write(line),
+                signal: abortSignal,
+              });
+
+              for await (const chunk of streamResult.stream) {
+                if (abortSignal.aborted) break;
+                write(chunk.text());
+              }
+              if (abortSignal.aborted) break;
+              succeeded = true;
+              break;
+            } catch (e: unknown) {
+              if (
+                abortSignal.aborted ||
+                (e instanceof Error && e.name === "AbortError")
+              ) {
+                break;
+              }
+              lastErrorDetails = e instanceof Error ? e.message : String(e);
+              if (isRetryableKeyError(lastErrorDetails) && keyIndex < keys.length - 1) {
+                write(
+                  `[Agent: Pipeline] Key failed (${lastErrorDetails.slice(0, 120)}). Trying next key…\n`
+                );
+                continue;
+              }
+              write(
+                `\n[Agent: Pipeline] Failed: ${lastErrorDetails.slice(0, 300)}\n`
+              );
+              break;
+            }
+          }
+
+          if (!succeeded && !lastErrorDetails && !abortSignal.aborted) {
+            write("\n[Agent: Pipeline] Multi-agent pipeline failed. Check API keys.\n");
+          }
+        } finally {
+          abortSignal.removeEventListener("abort", onAbort);
+          safeClose();
         }
-        controller.close();
+      },
+      cancel() {
+        /* client disconnect / AbortController — req.signal already aborted */
       },
     });
 
