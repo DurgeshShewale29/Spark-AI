@@ -14,12 +14,22 @@ import {
   bootFrameworkId,
   type StackSelectionMode,
 } from "@/lib/projectProfile";
+import { currentUser } from "@clerk/nextjs/server";
+import { redactSecrets } from "@/lib/redactSecrets";
+import { preferVisionKey } from "@/lib/agents/vision";
 
 export const maxDuration = 300;
 
 export async function POST(req: Request) {
   try {
-    const rl = rateLimit(`generate:${clientKeyFromRequest(req)}`, 15, 60_000);
+    const user = await currentUser().catch(() => null);
+    const ip = clientKeyFromRequest(req);
+    // Stronger anon limit when burning the shared server pool
+    const rl = rateLimit(
+      `generate:${user?.id || ip}`,
+      user ? 20 : 8,
+      60_000
+    );
     if (!rl.ok) {
       return NextResponse.json(
         { error: "Rate limit exceeded. Please wait a moment before generating again." },
@@ -43,6 +53,7 @@ export async function POST(req: Request) {
       runtimeErrors = [],
       findings = [],
       reviewText = "",
+      prefs: clientPrefs = null,
     } = await req.json();
     const isUpdateMode = currentFiles && Object.keys(currentFiles).length > 0;
 
@@ -142,12 +153,30 @@ export async function POST(req: Request) {
       );
     }
 
+    const hasByok =
+      typeof customApiKey === "string" && customApiKey.trim().length > 0;
+    // Server pool requires signed-in user; guests may only use their own key
+    if (!hasByok && !user) {
+      return NextResponse.json(
+        {
+          error:
+            "Sign in to use Spark’s API pool, or add your own API key in Settings.",
+        },
+        { status: 401 }
+      );
+    }
+
     let API_KEYS: string[];
     try {
-      API_KEYS = getApiKeyPool(customApiKey);
+      API_KEYS = getApiKeyPool(customApiKey, { allowServerPool: !!user });
     } catch (keyErr) {
       const message = keyErr instanceof Error ? keyErr.message : "Invalid API key";
-      return NextResponse.json({ error: message }, { status: 400 });
+      return NextResponse.json({ error: redactSecrets(message) }, { status: 400 });
+    }
+
+    // Phase 16 — prefer Gemini when screenshots are attached
+    if (Array.isArray(attachedImages) && attachedImages.length > 0) {
+      API_KEYS = preferVisionKey(API_KEYS);
     }
 
     if (API_KEYS.length === 0) {
@@ -234,12 +263,28 @@ export async function POST(req: Request) {
       console.warn("[API] Hive Mind unavailable; continuing without rules.", dbErr);
     }
 
-    const systemPromptBase = buildSystemPromptBase(
-      frameworkId,
-      globalRulesText,
-      taggedFiles,
-      resolvedProfile
-    );
+    // Phase 13 — per-project memory (chat-scoped; never written to Hive)
+    let projectMemoryText = "";
+    try {
+      const { formatProjectMemoryBlock, normalizeProjectPrefs } = await import(
+        "@/lib/projectMemory"
+      );
+      if (clientPrefs && typeof clientPrefs === "object") {
+        projectMemoryText = formatProjectMemoryBlock(
+          normalizeProjectPrefs(clientPrefs)
+        );
+      }
+    } catch {
+      /* optional */
+    }
+
+    const systemPromptBase =
+      buildSystemPromptBase(
+        frameworkId,
+        globalRulesText,
+        taggedFiles,
+        resolvedProfile
+      ) + projectMemoryText;
 
     let conversationTranscript = "";
     if (messages && Array.isArray(messages)) {
@@ -529,7 +574,9 @@ INSTRUCTION:
               ) {
                 break;
               }
-              lastErrorDetails = e instanceof Error ? e.message : String(e);
+              lastErrorDetails = redactSecrets(
+                e instanceof Error ? e.message : String(e)
+              );
               if (isRetryableKeyError(lastErrorDetails) && keyIndex < keys.length - 1) {
                 write(
                   `[Agent: Pipeline] Key failed (${lastErrorDetails.slice(0, 120)}). Trying next key…\n`
@@ -567,8 +614,9 @@ INSTRUCTION:
       },
     });
   } catch (error: unknown) {
-    const errorMessage =
-      error instanceof Error ? error.message : "An unexpected server error occurred";
+    const errorMessage = redactSecrets(
+      error instanceof Error ? error.message : "An unexpected server error occurred"
+    );
     return NextResponse.json({ error: errorMessage }, { status: 500 });
   }
 }

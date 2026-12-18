@@ -1,4 +1,10 @@
 import { UniversalAIWrapper, progressLine } from "./ai";
+import {
+  extractDesignFromImages,
+  formatDesignExtraction,
+  keySupportsVision,
+  visionDegradeNotice,
+} from "./vision";
 import { runRouterAgent } from "./router";
 import { runPlannerAgent } from "./planner";
 import { runBackendAgent } from "./backend";
@@ -156,6 +162,37 @@ export async function runAgentPipeline(
   const mainModel = genAI.getGenerativeModel({ model: "agent-main" });
   const askModel = genAI.getGenerativeModel({ model: "ask-lite" });
 
+  // Phase 16 — screenshots: structured extraction on Gemini; clear degrade on Groq
+  let visionAugmentedPrompt = finalPromptText;
+  const images = Array.isArray(attachedImages) ? attachedImages : [];
+  if (images.length > 0) {
+    const degrade = visionDegradeNotice(apiKey);
+    if (degrade) onProgress(degrade);
+    if (keySupportsVision(apiKey)) {
+      const extraction = await extractDesignFromImages(
+        mainModel,
+        images,
+        onProgress
+      );
+      if (extraction) {
+        visionAugmentedPrompt = `${formatDesignExtraction(extraction)}\n\n${finalPromptText}`;
+        onProgress(
+          progressLine(
+            "Vision",
+            `Attached ${images.length} image(s) — using structured design brief for ${agentMode}.`
+          )
+        );
+      } else {
+        onProgress(
+          progressLine(
+            "Vision",
+            `Attached ${images.length} image(s) — passing raw vision parts to implementers.`
+          )
+        );
+      }
+    }
+  }
+
   let debugFindings: DebugFinding[] = normalizeFindings(rawFindings);
   if (
     (generateMode === "debug" || agentMode === "debug") &&
@@ -185,7 +222,7 @@ export async function runAgentPipeline(
     agentMode === "debug";
 
   const fixAugmentedPrompt = isRepair
-    ? `${finalPromptText}${errorBlock}${debugBlock}
+    ? `${visionAugmentedPrompt}${errorBlock}${debugBlock}
 
 ${generateMode === "debug" || agentMode === "debug" ? "DEBUG MODE" : "FIX MODE"} ACTIVE:
 - Prefer the smallest surgical file patches that address the listed issues/errors.
@@ -193,7 +230,7 @@ ${generateMode === "debug" || agentMode === "debug" ? "DEBUG MODE" : "FIX MODE"}
 - Prefer <FILE_START> full rewrites of the affected files; use <DELETE> only if a file must go.
 - Touch only files implied by the findings when possible.
 `
-    : `${finalPromptText}${errorBlock}`;
+    : `${visionAugmentedPrompt}${errorBlock}`;
 
   // ——— Ask: read-only Q&A (no file writes) ———
   if (agentMode === "ask") {
@@ -330,7 +367,9 @@ USER INTENT: ask / explain. Markdown only. NO file XML.`,
                 ? formatFindingsForPrompt(debugFindings.slice(0, 8))
                 : runtimeErrors.slice(0, 5).join("\n")
             }`
-          : latestUserMessage,
+          : visionAugmentedPrompt !== finalPromptText
+            ? visionAugmentedPrompt
+            : latestUserMessage,
         framework,
         isUpdateMode: isRepair ? true : isUpdateMode,
         router,
