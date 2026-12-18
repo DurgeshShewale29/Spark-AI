@@ -10,6 +10,46 @@ const FALLBACK: RouterResult = {
   rationale: "Fallback to frontend_only (Phase 7 restraint — no forced fullstack).",
 };
 
+const VALID_SCOPES: RouterResult["scope"][] = [
+  "conversation",
+  "frontend_only",
+  "backend_only",
+  "fullstack",
+];
+
+/** Pure post-process for router JSON — unit-tested without an LLM. */
+export function normalizeRouterResult(
+  parsed: Partial<RouterResult> | null | undefined,
+  latestUserMessage: string,
+  isUpdateMode: boolean
+): RouterResult {
+  const scope = VALID_SCOPES.includes(parsed?.scope as RouterResult["scope"])
+    ? (parsed!.scope as RouterResult["scope"])
+    : FALLBACK.scope;
+
+  let result: RouterResult = {
+    scope,
+    filesToModify: Array.isArray(parsed?.filesToModify)
+      ? parsed!.filesToModify.filter((p): p is string => typeof p === "string")
+      : [],
+    rationale:
+      typeof parsed?.rationale === "string" && parsed.rationale.trim()
+        ? parsed.rationale
+        : FALLBACK.rationale,
+  };
+
+  // Phase 7: never force fullstack on create; narrow UI-only asks
+  if (!isUpdateMode && result.scope !== "conversation" && looksUiOnly(latestUserMessage)) {
+    result = {
+      ...result,
+      scope: "frontend_only",
+      rationale: "UI-only / minimal ask — frontend_only (no forced backend).",
+    };
+  }
+
+  return result;
+}
+
 export async function runRouterAgent(options: {
   model: GenerativeModel;
   latestUserMessage: string;
@@ -42,21 +82,7 @@ Return strictly:
 
   const res = await model.generateContent(prompt);
   const parsed = parseJsonLoose<Partial<RouterResult>>(res.response.text(), FALLBACK);
-
-  let result: RouterResult = {
-    scope: parsed.scope || FALLBACK.scope,
-    filesToModify: Array.isArray(parsed.filesToModify) ? parsed.filesToModify : [],
-    rationale: parsed.rationale || FALLBACK.rationale,
-  };
-
-  // Phase 7: never force fullstack on create; narrow UI-only asks
-  if (!isUpdateMode && result.scope !== "conversation" && looksUiOnly(latestUserMessage)) {
-    result = {
-      ...result,
-      scope: "frontend_only",
-      rationale: "UI-only / minimal ask — frontend_only (no forced backend).",
-    };
-  }
+  const result = normalizeRouterResult(parsed, latestUserMessage, isUpdateMode);
 
   onProgress(
     progressLine(
