@@ -127,6 +127,8 @@ type ChatSession = {
   userId?: string;
   timestamp: number;
   prompt?: string;
+  /** Phase 10 — cloud optimistic concurrency */
+  revision?: number;
 };
 
 const generateUniqueId = () => {
@@ -313,6 +315,15 @@ function HomeContent() {
   const { user } = useUser();
   const router = useRouter();
   const [isGuest, setIsGuest] = useState(false);
+  /** Phase 10 — cloud Mongo / sync status for signed-in users */
+  const [cloudSync, setCloudSync] = useState<
+    "unknown" | "ok" | "offline" | "error" | "conflict"
+  >("unknown");
+  const [cloudSyncMessage, setCloudSyncMessage] = useState<string>("");
+  const [pusherStatus, setPusherStatus] = useState<
+    "idle" | "connected" | "disconnected" | "failed"
+  >("idle");
+  const [presenceCount, setPresenceCount] = useState(0);
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputPrompt, setInputPrompt] = useState("");
@@ -795,6 +806,32 @@ function HomeContent() {
       }
     } catch {
       console.warn("Background sync paused: Could not load history right now.");
+      if (userId) {
+        setCloudSync("offline");
+        setCloudSyncMessage(
+          "Could not load cloud history. Check Mongo Atlas connectivity."
+        );
+        // Restore last offline snapshot or per-chat backups
+        try {
+          const snap = localStorage.getItem("spark_signed_in_offline_history");
+          if (snap) {
+            const parsed = JSON.parse(snap) as ChatSession[];
+            if (Array.isArray(parsed) && parsed.length) {
+              setHistory(parsed);
+              if (syncChatId) {
+                const current = parsed.find((h) => h.id === syncChatId);
+                if (current) {
+                  setMessages(current.messages);
+                  setFiles(current.files);
+                }
+              }
+              return;
+            }
+          }
+        } catch {
+          /* ignore */
+        }
+      }
     }
   };
 
@@ -851,10 +888,24 @@ function HomeContent() {
 
     let pusherClient: Pusher | null = null;
     let pusherChannel: Channel | null = null;
+    let onStateChange: ((states: { current: string }) => void) | null = null;
+    let unsubPresence: (() => void) | null = null;
 
-    import("@/lib/pusher").then(({ getPusherClient }) => {
+    import("@/lib/pusher").then(({ getPusherClient, subscribeProjectPresence }) => {
       pusherClient = getPusherClient();
+      onStateChange = (states: { current: string }) => {
+        const s = states.current;
+        if (s === "connected") setPusherStatus("connected");
+        else if (s === "unavailable" || s === "failed") setPusherStatus("failed");
+        else if (s === "disconnected") setPusherStatus("disconnected");
+      };
+      pusherClient.connection.bind("state_change", onStateChange);
+      if (pusherClient.connection.state === "connected") setPusherStatus("connected");
+
       pusherChannel = pusherClient.subscribe(`project-${currentChatId}`);
+      pusherChannel.bind("pusher:subscription_error", () => {
+        setPusherStatus("failed");
+      });
 
       pusherChannel.bind('typing', (data: { mode?: string } | null | undefined) => {
         const mode = data?.mode || 'chat';
@@ -869,9 +920,27 @@ function HomeContent() {
         setIsRefactoringRemote(false);
         fetchHistory(currentChatId);
       });
+
+      // Presence: who’s online on this project (requires Pusher presence enabled)
+      try {
+        unsubPresence = subscribeProjectPresence(currentChatId, (n) =>
+          setPresenceCount(n)
+        );
+      } catch {
+        /* presence optional if auth/cluster not configured */
+      }
     });
 
     return () => {
+      unsubPresence?.();
+      setPresenceCount(0);
+      if (pusherClient && onStateChange) {
+        try {
+          pusherClient.connection.unbind("state_change", onStateChange);
+        } catch {
+          /* ignore */
+        }
+      }
       if (pusherClient && pusherChannel) {
         pusherChannel.unbind_all();
         pusherClient.unsubscribe(`project-${currentChatId}`);
@@ -879,6 +948,51 @@ function HomeContent() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentChatId, userId]);
+
+  // Phase 10 — Mongo health for signed-in users
+  useEffect(() => {
+    if (!userId) {
+      setCloudSync("unknown");
+      setCloudSyncMessage("");
+      return;
+    }
+    let cancelled = false;
+    const probe = async () => {
+      try {
+        const res = await fetch("/api/health/mongo", { cache: "no-store" });
+        const data = await res.json().catch(() => ({}));
+        if (cancelled) return;
+        if (res.ok && data.ok) {
+          setCloudSync((prev) => {
+            if (prev === "conflict") return prev;
+            setCloudSyncMessage("");
+            return "ok";
+          });
+        } else {
+          setCloudSync("offline");
+          setCloudSyncMessage(
+            typeof data.message === "string"
+              ? data.message
+              : "Cloud database unreachable. Working with local backups."
+          );
+        }
+      } catch {
+        if (!cancelled) {
+          setCloudSync("offline");
+          setCloudSyncMessage(
+            "Cloud database unreachable. Check network / Atlas IP whitelist."
+          );
+        }
+      }
+    };
+    void probe();
+    const t = setInterval(probe, 60_000);
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userId]);
 
   useEffect(() => {
     if (chatEndRef.current) {
@@ -905,13 +1019,112 @@ function HomeContent() {
       } catch {
         console.warn("Storage Quota Exceeded.");
       }
-    } else if (chatToSave) {
-      fetch("/api/history/save", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(chatToSave),
-      }).catch(() => console.warn("Background sync paused: Changes saved locally but not to DB yet."));
+      return;
     }
+
+    if (!chatToSave) return;
+
+    // Optimistic local backup while cloud sync runs
+    try {
+      localStorage.setItem(
+        `spark_cloud_backup_${chatToSave.id}`,
+        JSON.stringify(chatToSave)
+      );
+    } catch {
+      /* ignore quota */
+    }
+
+    // Prefer explicit revision on the payload; else the pre-update history entry.
+    // Do not read from newHistory — callers often overwrite the session without revision,
+    // which would fall back to 0 and 409 against the real cloud revision.
+    const revision =
+      typeof chatToSave.revision === "number"
+        ? chatToSave.revision
+        : history.find((h) => h.id === chatToSave.id)?.revision ?? 0;
+    const payload = { ...chatToSave, revision };
+
+    fetch("/api/history/save", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409) {
+          setCloudSync("conflict");
+          setCloudSyncMessage(
+            typeof data.error === "string"
+              ? data.error
+              : "Conflict: project updated elsewhere. Reload to continue."
+          );
+          // Adopt remote revision/session so the next save is conflict-safe
+          if (data.session && typeof data.session === "object") {
+            const remote = data.session as ChatSession;
+            setHistory((prev) =>
+              prev.map((h) =>
+                h.id === chatToSave.id
+                  ? {
+                      ...h,
+                      ...remote,
+                      id: chatToSave.id,
+                      revision:
+                        typeof data.revision === "number"
+                          ? data.revision
+                          : remote.revision,
+                    }
+                  : h
+              )
+            );
+            if (currentChatId === chatToSave.id) {
+              if (Array.isArray(remote.messages)) setMessages(remote.messages);
+              if (remote.files) setFiles(remote.files);
+            }
+          }
+          return;
+        }
+        if (!res.ok) {
+          setCloudSync("error");
+          setCloudSyncMessage(
+            typeof data.error === "string"
+              ? data.error
+              : "Cloud save failed — kept a local backup."
+          );
+          return;
+        }
+        setCloudSync("ok");
+        setCloudSyncMessage("");
+        const nextRev =
+          typeof data.revision === "number"
+            ? data.revision
+            : typeof data.session?.revision === "number"
+              ? data.session.revision
+              : (chatToSave.revision || 0) + 1;
+        setHistory((prev) =>
+          prev.map((h) =>
+            h.id === chatToSave.id ? { ...h, revision: nextRev } : h
+          )
+        );
+        try {
+          localStorage.removeItem(`spark_cloud_backup_${chatToSave.id}`);
+        } catch {
+          /* ignore */
+        }
+      })
+      .catch(() => {
+        setCloudSync("offline");
+        setCloudSyncMessage(
+          "Cloud unreachable — edits kept locally. Check Mongo Atlas IP whitelist / network."
+        );
+        // Full local snapshot for signed-in offline resilience
+        try {
+          localStorage.setItem(
+            "spark_signed_in_offline_history",
+            JSON.stringify(newHistory)
+          );
+        } catch {
+          /* ignore */
+        }
+      });
   };
 
   const toggleShare = async (chatId: string, currentSharedState: boolean) => {
@@ -2334,7 +2547,8 @@ function HomeContent() {
         isDeleted: false,
         collaborators: existingChat?.collaborators || [],
         userId: userId || undefined,
-        timestamp: Date.now()
+        timestamp: Date.now(),
+        revision: existingChat?.revision,
       };
 
       if (currentChatId && !options.forceCreate) {
@@ -2386,18 +2600,75 @@ function HomeContent() {
       if (err instanceof Error && err.name === 'AbortError') {
         console.log("Generation stopped by user.");
         setContinueState(continueSnapshot);
+
+        let persistedMessages: Message[] = [];
         setMessages((prev) => {
-          if (!prev.length) return prev;
+          if (!prev.length) {
+            persistedMessages = newMessagesToSend;
+            return prev;
+          }
           const updated = [...prev];
           const last = updated[updated.length - 1];
           if (last?.role === "assistant") {
             updated[updated.length - 1] = {
               ...last,
-              content: `${(last.content || "").replace(/\s*▍\s*$/, "").trim()}\n\n*[Run stopped — click Continue to resume]*`,
+              content: `${(last.content || "").replace(/\s*⏳\s*$/, "").trim()}\n\n*[Run stopped — click Continue to resume]*`,
             };
           }
+          persistedMessages = updated;
           return updated;
         });
+
+        // Persist aborted runs so History / cloud sync / Continue survive refresh
+        const chatId = currentChatId || generateUniqueId();
+        const existingChat = currentChatId
+          ? history.find((h) => h.id === currentChatId)
+          : null;
+        const titleSource =
+          newMessagesToSend[newMessagesToSend.length - 1]?.content ||
+          "Stopped run";
+        const historyMessages = (
+          persistedMessages.length ? persistedMessages : newMessagesToSend
+        ).map((msg) => {
+          if (msg.images || msg.image) {
+            const imgCount = msg.images ? msg.images.length : 1;
+            return {
+              ...msg,
+              image: undefined,
+              images: undefined,
+              content: `[${imgCount} Image(s) Provided] ${msg.content}`,
+            };
+          }
+          return msg;
+        });
+        const draft: ChatSession = {
+          id: chatId,
+          title:
+            existingChat?.title ||
+            titleSource.split("\n")[0].slice(0, 30) +
+              (titleSource.length > 30 ? "..." : ""),
+          messages: historyMessages,
+          framework: activeFramework,
+          stackMode,
+          customStack: stackMode === "custom" ? customStack : undefined,
+          files: filesRef.current || files || {},
+          isPinned: existingChat?.isPinned || false,
+          isShared: existingChat?.isShared || false,
+          isDeleted: false,
+          collaborators: existingChat?.collaborators || [],
+          userId: userId || undefined,
+          timestamp: Date.now(),
+          revision: existingChat?.revision,
+        };
+        if (!currentChatId) setCurrentChatId(chatId);
+        if (currentChatId && existingChat) {
+          saveHistory(
+            history.map((h) => (h.id === chatId ? draft : h)),
+            draft
+          );
+        } else {
+          saveHistory([draft, ...history], draft);
+        }
       } else {
         const rawError = err instanceof Error ? err.message : "An unexpected error occurred";
         const errorMessage = rawError.includes("429") || rawError.includes("Quota")
@@ -3127,7 +3398,9 @@ function HomeContent() {
               Sign in to continue
             </h1>
             <p className="text-[var(--spark-text-muted)] mb-8 text-sm leading-relaxed max-w-sm mx-auto">
-              Save projects to the cloud, or continue as a guest for a local session.
+              <strong className="text-[var(--spark-text)]">Signed in:</strong> cloud history, share, and collab.
+              <br />
+              <strong className="text-[var(--spark-text)]">Guest:</strong> local-only session (browser storage) — no Mongo sync.
             </p>
 
             <div className="space-y-3">
@@ -3155,6 +3428,63 @@ function HomeContent() {
           </div>
         </div>
       )}
+
+      {userId && presenceCount > 1 && cloudSync === "ok" && (
+        <div className="absolute top-3 right-3 z-[80] px-2.5 py-1 rounded-lg border border-emerald-500/25 bg-emerald-500/10 text-[11px] font-medium text-emerald-200/90">
+          {presenceCount} online
+        </div>
+      )}
+
+      {userId &&
+        (cloudSync === "offline" ||
+          cloudSync === "error" ||
+          cloudSync === "conflict" ||
+          pusherStatus === "failed") && (
+          <div className="absolute top-3 left-1/2 z-[90] -translate-x-1/2 max-w-xl w-[min(92vw,36rem)] px-4 py-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-100/90 text-xs shadow-lg flex items-start gap-2">
+            <AlertTriangle size={14} className="shrink-0 text-amber-400 mt-0.5" />
+            <div className="min-w-0 flex-1">
+              <p className="font-semibold text-amber-300">
+                {cloudSync === "conflict"
+                  ? "Cloud conflict"
+                  : cloudSync === "offline" || cloudSync === "error"
+                    ? "Cloud sync paused"
+                    : "Live collab disconnected"}
+              </p>
+              <p className="text-[11px] text-amber-100/70 mt-0.5">
+                {cloudSyncMessage ||
+                  (pusherStatus === "failed"
+                    ? "Realtime updates unavailable — edits still save when cloud is up."
+                    : "Working locally until Mongo is reachable (check Atlas IP whitelist).")}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setCloudSync("unknown");
+                setCloudSyncMessage("");
+                void fetch("/api/health/mongo", { cache: "no-store" })
+                  .then(async (res) => {
+                    const data = await res.json().catch(() => ({}));
+                    if (res.ok && data.ok) {
+                      setCloudSync("ok");
+                    } else {
+                      setCloudSync("offline");
+                      setCloudSyncMessage(
+                        typeof data.message === "string"
+                          ? data.message
+                          : "Still offline"
+                      );
+                    }
+                  })
+                  .catch(() => setCloudSync("offline"));
+                if (userId) void fetchHistory(currentChatId || undefined);
+              }}
+              className="shrink-0 text-[11px] font-semibold text-amber-200 hover:text-white px-2 py-1 rounded-lg hover:bg-amber-500/20"
+            >
+              {cloudSync === "conflict" ? "Reload" : "Retry"}
+            </button>
+          </div>
+        )}
 
       {isShareModalOpen && currentChatId && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4 animate-in fade-in duration-300">
