@@ -4,7 +4,7 @@ Living document: **what we use, for what, and why not the alternatives.**
 Update this file whenever a phase ships or a major stack choice changes.  
 Roadmap checklists live in `plan.md` (local); this file is the **why** companion for the whole product.
 
-**Last updated:** 2026-12-18 (Phases **1–12** Done & verified; **Bugbot** rules in `.cursor/BUGBOT.md` — enable repo under Dashboard → Automations → Bugbot; **6C** deferred → Phase 15)
+**Last updated:** 2026-12-18 (Phases **1–16** Done & verified; **6C** via local runtime bridge; **Bugbot** rules in `.cursor/BUGBOT.md`)
 
 ---
 
@@ -142,13 +142,17 @@ Prompt + mode → Router → Planner (plot)
 | **4** Tools + orchestrator | Done | Tool loop on file map; verify rounds | Dumping entire tree every turn doesn’t scale |
 | **5** UX + cancel | Done | Stop aborts provider work; thinking/timeline UX | Fake cancel that leaves servers burning |
 | **6A/6B** Stack + thinking | Done | Profiles, stack implementer, live thinking, static HTML preview | Pretending Python boots in WC |
-| **6C** Remote run | **→ Phase 15** | — | Needs real remote/runtime bridge |
+| **6C** Remote run | Done (Phase 15) | Local bridge + ZIP/StackBlitz/CSB fallbacks | Needs real remote/runtime bridge |
 | **7** Restraint + Hive hygiene | Done | needsApi/DB, confirm rules/deps, suggestion vs strict | Forced fullstack + silent Hive |
 | **8** Codebase RAG | Done | Chunk → local-embed → top-k; `[Agent: RAG]` | Fake Hive vectors; dumping all files |
 | **9** Reliability / cost / speed | Done | Plot LRU cache; skip tiny Reviewer; lite vs agent models; stream cancel abort | Always paying full Reviewer + same model for Ask |
 | **10** Cloud hardiness | Done | Mongo health API + banner; revision conflicts; editor saves; Pusher singleton | Silent cloud failures; editors couldn’t persist |
 | **11** Tests & CI gates | Done | Router/planner normalizers + vitest; streamParser edges; CI workflow; smoke scripts | Manual-only regression catching |
 | **12** IDE UX depth | Done | Diff-before-apply; editor tabs; Go to File; preview devices; Problems→Fix; FileExplorer extract | Blind apply; monolith explorer |
+| **13** Templates / memory / checkpoints | Done | Static starters (no DB); named checkpoints; `prefs` ≠ Hive | Prompt chips only; rewind-only restores |
+| **14** Security & abuse | Done | Rate limits + auth; secret scan share/export; Hive sanitize; redactSecrets | Open generate/export; raw key echo |
+| **15** Remote runtimes (+6C) | Done | `spark-bridge` + NonWcPreviewPanel; ZIP / StackBlitz / Codesandbox | Guidance-only non-JS preview |
+| **16** Vision & media | Done | Gemini design extraction; Groq degrade notice; preferVisionKey | Partial image attach only |
 
 ### 4.6 Phase 9 — cost / cancel
 
@@ -187,6 +191,14 @@ Prompt + mode → Router → Planner (plot)
 | **Problems → Fix** | Fix with AI from the Problems panel |
 | **Extract** | `FileExplorer`, `PatchReviewModal`, `GoToFileModal`, `patchReview.ts` |
 
+### 4.9b Phase 13 — starters / memory / checkpoints
+
+| | |
+|--|--|
+| **Starters** | `src/lib/starters` — landing / dashboard / CRUD as react-vite packs; instant apply, no LLM, no `/lib/db.ts` |
+| **Checkpoints** | Named `files` snapshots on `ChatHistory`; restore keeps messages (Rewind still truncates) |
+| **Prefs** | `noDbUnlessAsked`, design tokens, notes — injected as PROJECT MEMORY in generate; never Hive |
+
 ### 4.10 Code review layers (not duplicates)
 
 | Layer | Role | Not the same as |
@@ -202,10 +214,7 @@ Enable Bugbot for this repo: connect GitHub in [Integrations](https://cursor.com
 
 | Phase | Intent | Notes |
 |-------|--------|-------|
-| **13** Templates / memory / checkpoints | Minimal starters; per-project prefs | Faster starts without forced DB |
-| **14** Security | Rate limits, secret scan, rule sanitize | Public generate needs guardrails |
-| **15** Remote runtimes | True non-JS preview (**implements 6C**) | Completes “any language” |
-| **16** Vision / media | Image→UI reliability | Provider-dependent today |
+| — | — | Roadmap phases 1–16 complete |
 
 ---
 
@@ -215,6 +224,14 @@ Enable Bugbot for this repo: connect GitHub in [Integrations](https://cursor.com
 src/app/page.tsx              IDE shell (chat, WC boot, Fix/Hive/dep UI)
 src/components/ide/           FileExplorer, PatchReviewModal, GoToFileModal
 src/lib/patchReview.ts        Diff-before-apply patch set helpers
+src/lib/starters/             Phase 13 instant templates (no forced DB)
+src/lib/projectMemory.ts      Phase 13 prefs + checkpoint helpers
+src/lib/secretScan.ts         Phase 14 share/export secret gate
+src/lib/sanitizeHiveRule.ts   Phase 14 Hive rule sanitize
+src/lib/redactSecrets.ts      Phase 14 error redaction
+src/lib/runtimeBridge.ts      Phase 15 local runtime bridge client
+scripts/spark-bridge.mjs      Phase 15 local bridge server (`npm run bridge`)
+src/lib/agents/vision.ts      Phase 16 screenshot → design brief
 src/app/api/generate/         Main agent entry
 src/app/api/rules/            Hive CRUD
 src/app/admin/                Hive admin UI
