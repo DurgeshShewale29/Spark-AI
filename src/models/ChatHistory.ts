@@ -23,6 +23,10 @@ const ChatHistorySchema = new mongoose.Schema({
   timestamp: { type: Number, required: true },
   /** Phase 10 — optimistic concurrency for conflict-safe cloud saves */
   revision: { type: Number, default: 0 },
+  /** Phase 13 — per-project prefs (not Hive) */
+  prefs: { type: Object, default: { noDbUnlessAsked: true } },
+  /** Phase 13 — named file restores (beyond rewind) */
+  checkpoints: { type: Array, default: [] },
 });
 
 // Ensure that each user can only have one unique chat per ID
