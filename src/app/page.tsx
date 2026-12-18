@@ -31,6 +31,10 @@ import {
   applyFsDiff,
 } from "@/lib/webcontainerFs";
 import {
+  createTerminalErrorCapture,
+  looksLikeCompileError,
+} from "@/lib/terminalErrors";
+import {
   parseReviewText,
   isChatDebugFixIntent,
   extractReviewFromChat,
@@ -147,7 +151,7 @@ const ThinkingBlock = ({
         onClick={onToggle}
         className="w-full flex items-center justify-between px-3 py-2 text-left text-[11px] font-semibold text-violet-300/90 hover:bg-violet-500/10"
       >
-        <span>Thinking · ~{secs}s</span>
+        <span>{expanded ? `Thinking · ~${secs}s` : "Thinking"}</span>
         <ChevronDown className={`w-3.5 h-3.5 transition-transform ${expanded ? "rotate-180" : ""}`} />
       </button>
       {expanded && (
@@ -547,6 +551,15 @@ function HomeContent() {
 
   const [isDebugOpen, setIsDebugOpen] = useState(false);
   const [debugReviewText, setDebugReviewText] = useState("");
+  /** After a successful Fix apply, arm one automatic re-fix if errors return. */
+  const autoFixArmedRef = useRef(false);
+  const handleGenerateRef = useRef<
+    ((options?: Record<string, unknown>) => void | Promise<void>) | null
+  >(null);
+  /** Phase 7: confirm before saving auto-learned Hive rules */
+  const [pendingHiveRules, setPendingHiveRules] = useState<string[]>([]);
+  /** Phase 7: confirm before auto-installing a missing npm package */
+  const [pendingDepInstall, setPendingDepInstall] = useState<string | null>(null);
 
   const activeChat = history.find(h => h.id === currentChatId);
   const userEmail = user?.emailAddresses[0]?.emailAddress?.toLowerCase();
@@ -556,10 +569,8 @@ function HomeContent() {
 
 
 
-  // 🚀 WEBCONTAINER FILE SYSTEM POLLER (Catches Terminal Errors & Auto-Installs)
+  // WebContainer FS poller — terminal errors + missing-dep prompts (Phase 7: no zero-click install)
   useEffect(() => {
-    let lastInstallTime = 0; // 🚀 FIX: Local cooldown timer
-
     const interval = setInterval(async () => {
       if (!vmRef.current) return;
       try {
@@ -568,53 +579,34 @@ function HomeContent() {
         if (fsSnapshot && fsSnapshot['.spark_error.log']) {
           const errContent = fsSnapshot['.spark_error.log'];
           if (errContent) {
-
-            // 🚀 FIX: If we recently triggered an install, give NPM 15 seconds to finish before panicking!
-            if (Date.now() - lastInstallTime < 15000) {
-              return; // Wait patiently in the background
-            }
-
-            // 🚀 1. AUTO-DEPENDENCY RESOLUTION (Zero-Click Fix)
-            let missingPackage = null;
+            // Phase 7: detect missing deps — prompt user (no zero-click install)
+            let missingPackage: string | null = null;
             const webpackMatch = errContent.match(/Module not found: Can't resolve '([^']+)'/i);
             const viteMatch = errContent.match(/Failed to resolve import "([^"]+)"/i);
             const nodeMatch = errContent.match(/Cannot find module '([^']+)'/i);
             const pkgMatch = errContent.match(/Cannot find package '([^']+)'/i);
 
-            if (webpackMatch) missingPackage = webpackMatch[1].split('/')[0];
-            else if (viteMatch) missingPackage = viteMatch[1].split('/')[0];
-            else if (nodeMatch) missingPackage = nodeMatch[1].split('/')[0];
-            else if (pkgMatch) missingPackage = pkgMatch[1].split('/')[0];
+            if (webpackMatch) missingPackage = webpackMatch[1]!.split('/')[0]!;
+            else if (viteMatch) missingPackage = viteMatch[1]!.split('/')[0]!;
+            else if (nodeMatch) missingPackage = nodeMatch[1]!.split('/')[0]!;
+            else if (pkgMatch) missingPackage = pkgMatch[1]!.split('/')[0]!;
 
-            if (missingPackage && !missingPackage.startsWith('.') && !missingPackage.startsWith('/')) {
-              console.log(`[AUTO-FIX] Missing dependency detected: ${missingPackage}. Installing silently...`);
-
-              const currentPkgStr = filesRef.current?.['/package.json'] || filesRef.current?.['package.json'];
+            if (
+              missingPackage &&
+              !missingPackage.startsWith('.') &&
+              !missingPackage.startsWith('/')
+            ) {
+              const currentPkgStr =
+                filesRef.current?.['/package.json'] || filesRef.current?.['package.json'];
               if (currentPkgStr) {
                 try {
                   const pkg = JSON.parse(currentPkgStr);
                   pkg.dependencies = pkg.dependencies || {};
-
                   if (!pkg.dependencies[missingPackage]) {
-                    pkg.dependencies[missingPackage] = "latest";
-                    const newPkgStr = JSON.stringify(pkg, null, 2);
-
-                    // 1. Update React State
-                    setFiles(prev => prev ? { ...prev, '/package.json': newPkgStr } : null);
-
-                    // 2. Start the 15-second Cooldown!
-                    lastInstallTime = Date.now();
-
-                    // 3. Update OS (Triggers npm install)
-                    await applyFsDiff(vmRef.current, {
-                      create: { 'package.json': newPkgStr },
-                      destroy: ['.spark_error.log']
-                    });
-
-                    return;
+                    setPendingDepInstall(missingPackage);
                   }
                 } catch {
-                  console.warn("Failed to parse package.json for auto-fix");
+                  /* ignore */
                 }
               }
             }
@@ -696,6 +688,10 @@ function HomeContent() {
   const previewUrlRef = useRef<string | null>(null);
   previewUrlRef.current = previewUrl;
   const installedPkgHashRef = useRef<string | null>(null);
+  /** Captures npm run dev compile tails → `.spark_error.log` for the Phase 1 poller. */
+  const terminalErrorCaptureRef = useRef<ReturnType<
+    typeof createTerminalErrorCapture
+  > | null>(null);
 
   const pushOutputLog = (line: string) => {
     const stamp = new Date().toLocaleTimeString();
@@ -1220,6 +1216,34 @@ function HomeContent() {
       pushOutputLog(attempt > 1 ? `Retrying npm run dev (attempt ${attempt})` : "Running: npm run dev");
 
       try {
+        terminalErrorCaptureRef.current?.dispose();
+      } catch {
+        /* ignore */
+      }
+      terminalErrorCaptureRef.current = createTerminalErrorCapture({
+        writeErrorLog: async (content) => {
+          if (isStale()) return;
+          try {
+            await vm.fs.writeFile(".spark_error.log", content);
+          } catch {
+            /* FS not ready — poller will miss this tick */
+          }
+        },
+        clearErrorLog: async () => {
+          if (isStale()) return;
+          try {
+            await vm.fs.rm(".spark_error.log");
+          } catch {
+            /* ignore */
+          }
+          // Drop terminal-sourced compile tails once the bundler reports success.
+          setRuntimeErrors((prev) =>
+            prev.filter((e) => !looksLikeCompileError(e))
+          );
+        },
+      });
+
+      try {
         devProcessRef.current?.kill();
       } catch {
         /* ignore */
@@ -1236,10 +1260,13 @@ function HomeContent() {
         new WritableStream({
           write(data) {
             writeTerm(data);
+            terminalErrorCaptureRef.current?.push(data);
           },
         })
       );
       void dev.exit.then((code) => {
+        terminalErrorCaptureRef.current?.dispose();
+        terminalErrorCaptureRef.current = null;
         if (isStale() || previewUrlRef.current) return;
         if (code !== 0) {
           writeTermLine(`\r\n\x1b[33m[Spark]\x1b[0m Dev server exited (code ${code}). Retrying…`);
@@ -1712,9 +1739,13 @@ function HomeContent() {
       setFramework(detectedFramework);
       setFiles(finalFiles);
 
+      const importBootMsg = detected.webcontainer
+        ? `Successfully imported **${file.name}**. The project is booting in the browser sandbox (WebContainer). What would you like to modify?`
+        : `Successfully imported **${file.name}** as **${detected.label}** (${detected.language}). Browser preview is not available for this stack — use Code + Terminal, or run locally:\n\n${formatRunGuidance(detected)}`;
+
       const initialMessages: Message[] = [
         { id: generateUniqueId(), role: "user", content: `Uploaded ${file.name}` },
-        { id: generateUniqueId(), role: "assistant", content: `Successfully imported **${file.name}**. The project is booting up now in the secure WebContainer. What would you like to modify?` }
+        { id: generateUniqueId(), role: "assistant", content: importBootMsg }
       ];
       setMessages(initialMessages);
 
@@ -2114,7 +2145,12 @@ function HomeContent() {
       setLoading(false);
       setIsStreaming(true);
 
-      setMessages(prev => [...prev, { id: generateUniqueId(), role: "assistant", content: "" }]);
+      const streamingAssistantId = generateUniqueId();
+      let liveThinkingExpanded = false;
+      setMessages(prev => [
+        ...prev,
+        { id: streamingAssistantId, role: "assistant", content: "" },
+      ]);
 
       const reader = res.body?.getReader();
       const decoder = new TextDecoder();
@@ -2130,12 +2166,24 @@ function HomeContent() {
           rawText += chunk;
           visibleText = visibleStreamText(rawText);
           streamedVisible = visibleText;
+          const { thinking: liveThinking } = extractThinking(rawText);
 
           setMessages(prev => {
             const updated = [...prev];
-            updated[updated.length - 1] = { ...updated[updated.length - 1], content: visibleText + " ▍" };
+            updated[updated.length - 1] = {
+              ...updated[updated.length - 1],
+              content: visibleText + " ▍",
+              thinking: liveThinking || updated[updated.length - 1].thinking,
+            };
             return updated;
           });
+          if (liveThinking && !liveThinkingExpanded) {
+            liveThinkingExpanded = true;
+            setThinkingExpanded((prev) => ({
+              ...prev,
+              [streamingAssistantId]: true,
+            }));
+          }
         }
       }
 
@@ -2192,17 +2240,14 @@ function HomeContent() {
         setPendingPlot(null);
       }
 
-      // Persist auto-learned rules from the model
+      // Phase 7: propose Hive rules — user must Accept (never silent save)
       const newRuleMatches = [...rawText.matchAll(/<NEW_RULE>([\s\S]*?)<\/NEW_RULE>/gi)];
       if (newRuleMatches.length > 0 && userId) {
-        for (const m of newRuleMatches) {
-          const content = m[1]?.trim();
-          if (!content) continue;
-          fetch("/api/rules/add", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ content, category: "auto-learned" }),
-          }).catch(() => {});
+        const proposed = newRuleMatches
+          .map((m) => m[1]?.trim() || "")
+          .filter(Boolean);
+        if (proposed.length) {
+          setPendingHiveRules((prev) => [...prev, ...proposed].slice(0, 8));
         }
       }
 
@@ -2241,7 +2286,7 @@ function HomeContent() {
       const finalMessages: Message[] = [
         ...newMessagesToSend,
         {
-          id: generateUniqueId(),
+          id: streamingAssistantId,
           role: "assistant",
           content: assistantMessage,
           fileSnapshot: cleanData,
@@ -2304,6 +2349,8 @@ function HomeContent() {
       // Clear captured errors after a successful code update (fix or generate)
       if (!isConversational && parsed.appliedChanges > 0) {
         setRuntimeErrors([]);
+        // Phase 1: one-shot auto-fix if preview errors return after this fix
+        if (isFixMode) autoFixArmedRef.current = true;
       }
 
       if (vmRef.current && isUpdateMode) {
@@ -2407,6 +2454,25 @@ function HomeContent() {
       setIsRefactoringRemote(false);
     }
   };
+
+  handleGenerateRef.current = handleGenerate;
+
+  // Phase 1 optional one-shot auto-fix when errors return after a successful Fix apply
+  useEffect(() => {
+    if (!autoFixArmedRef.current) return;
+    if (!runtimeErrors.length || !files || loading || isUpdating || isStreaming || isReadOnly) {
+      return;
+    }
+    autoFixArmedRef.current = false;
+    const errs = [...runtimeErrors];
+    void handleGenerateRef.current?.({
+      mode: "fix",
+      skipWarning: true,
+      runtimeErrors: errs,
+      overridePrompt:
+        "Auto-fix follow-up: previous patch did not clear these runtime/compile errors. Apply the smallest remaining surgical patches only.",
+    });
+  }, [runtimeErrors, files, loading, isUpdating, isStreaming, isReadOnly]);
 
   const loadChat = async (chat: ChatSession) => {
     if (currentChatId === chat.id) {
@@ -4038,6 +4104,115 @@ function HomeContent() {
                   />
                 )}
 
+                {pendingHiveRules.length > 0 && !isReadOnly && (
+                  <div className="mb-3 p-3 bg-violet-500/10 border border-violet-500/25 rounded-xl text-violet-100/90 text-xs shadow-lg flex flex-col gap-2">
+                    <p className="font-semibold text-violet-300">Save as Hive rule?</p>
+                    <p className="text-[11px] text-violet-100/70 whitespace-pre-wrap">
+                      {pendingHiveRules[0]}
+                    </p>
+                    <div className="flex items-center gap-2 justify-end">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingHiveRules((prev) => prev.slice(1))
+                        }
+                        className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-gray-400 hover:text-white hover:bg-gray-800"
+                      >
+                        Dismiss
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const content = pendingHiveRules[0];
+                          if (!content) return;
+                          try {
+                            const res = await fetch("/api/rules/add", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({
+                                content,
+                                category: "auto-learned",
+                              }),
+                            });
+                            if (!res.ok) {
+                              const data = await res.json().catch(() => ({}));
+                              setError(
+                                typeof data?.error === "string"
+                                  ? data.error
+                                  : "Could not save Hive rule."
+                              );
+                              return;
+                            }
+                            const data = await res.json().catch(() => ({}));
+                            if (data?.pendingReview) {
+                              setError(
+                                "Hive rule submitted for admin review (inactive until approved)."
+                              );
+                            }
+                          } catch {
+                            setError("Could not save Hive rule.");
+                            return;
+                          }
+                          setPendingHiveRules((prev) => prev.slice(1));
+                        }}
+                        className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-violet-500/20 border border-violet-500/40 text-violet-200 hover:bg-violet-500/30"
+                      >
+                        Accept
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {pendingDepInstall && files && !isReadOnly && (
+                  <div className="mb-3 p-3 bg-sky-500/10 border border-sky-500/25 rounded-xl text-sky-100/90 text-xs shadow-lg flex flex-col gap-2">
+                    <p className="font-semibold text-sky-300">
+                      Missing package: <code>{pendingDepInstall}</code>
+                    </p>
+                    <p className="text-[11px] text-sky-100/70">
+                      Install into package.json and remount? (not automatic)
+                    </p>
+                    <div className="flex items-center gap-2 justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setPendingDepInstall(null)}
+                        className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-gray-400 hover:text-white hover:bg-gray-800"
+                      >
+                        Dismiss
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const pkgName = pendingDepInstall;
+                          if (!pkgName || !vmRef.current) return;
+                          const currentPkgStr =
+                            filesRef.current?.["/package.json"] ||
+                            filesRef.current?.["package.json"];
+                          if (!currentPkgStr) return;
+                          try {
+                            const pkg = JSON.parse(currentPkgStr);
+                            pkg.dependencies = pkg.dependencies || {};
+                            pkg.dependencies[pkgName] = "latest";
+                            const newPkgStr = JSON.stringify(pkg, null, 2);
+                            setFiles((prev) =>
+                              prev ? { ...prev, "/package.json": newPkgStr } : null
+                            );
+                            await applyFsDiff(vmRef.current, {
+                              create: { "package.json": newPkgStr },
+                              destroy: [".spark_error.log"],
+                            });
+                          } catch {
+                            /* ignore */
+                          }
+                          setPendingDepInstall(null);
+                        }}
+                        className="px-3 py-1.5 rounded-lg text-[11px] font-semibold bg-sky-500/20 border border-sky-500/40 text-sky-200 hover:bg-sky-500/30"
+                      >
+                        Install
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {runtimeErrors.length > 0 && files && !loading && !isUpdating && !isStreaming && !isReadOnly && (
                   <div className="mb-3 p-3 bg-amber-500/10 border border-amber-500/25 rounded-xl text-amber-100/90 text-xs shadow-lg animate-in slide-in-from-bottom-2 flex flex-col gap-2">
                     <div className="flex items-start gap-2">
@@ -4199,7 +4374,7 @@ function HomeContent() {
                                       { id: "auto" as const, label: "Auto", hint: "Pick the best path", glyph: "∞" },
                                       { id: "agent" as const, label: "Agent", hint: "Plan + build" },
                                       { id: "plan" as const, label: "Plan", hint: "Architecture only" },
-                                      { id: "multitask" as const, label: "Multitask", hint: "Backend then frontend" },
+                                      { id: "multitask" as const, label: "Multitask", hint: "Backend + frontend in parallel" },
                                       { id: "debug" as const, label: "Debug", hint: "Fix from review" },
                                       { id: "ask" as const, label: "Ask", hint: "Read-only Q&A" },
                                     ] as const
@@ -4718,6 +4893,15 @@ function HomeContent() {
                   ) : (
                     <div className="w-full h-full min-h-0 relative bg-[#0A0C10]">
                       {!activeProfile.webcontainer && files ? (
+                        activeProfile.previewKind === "static" &&
+                        (files["/index.html"] || files["index.html"]) ? (
+                          <iframe
+                            title="Spark Static Preview"
+                            className="absolute inset-0 w-full h-full border-none bg-white"
+                            sandbox="allow-scripts"
+                            srcDoc={files["/index.html"] || files["index.html"]}
+                          />
+                        ) : (
                         <div className="absolute inset-0 flex flex-col items-center justify-center p-8 text-center gap-3 bg-[#0B0D11]">
                           <p className="text-sm text-gray-300 font-semibold">
                             Preview not available for {activeProfile.label}
@@ -4729,6 +4913,7 @@ function HomeContent() {
                             Open the Code tab to edit files, or run the commands above locally.
                           </p>
                         </div>
+                        )
                       ) : previewUrl ? (
                         <iframe
                           key={`${previewKey}-${previewUrl}`}
