@@ -4,6 +4,11 @@ import ChatHistory from "@/models/ChatHistory";
 import { currentUser } from "@clerk/nextjs/server";
 import { pusherServer } from "@/lib/pusher";
 import { mongoErrorMessage } from "@/lib/mongoErrors";
+import {
+  nextRevision,
+  normalizeRevision,
+  revisionMatchFilter,
+} from "@/lib/historyRevision";
 
 /** Fields the client may update. Never accept collaborators / isShared / userId from body. */
 function pickOwnedSessionFields(chatSession: Record<string, unknown>) {
@@ -48,7 +53,83 @@ export async function POST(req: Request) {
     await connectToDB();
 
     const safeFields = pickOwnedSessionFields(chatSession);
+    const expectedRevision =
+      typeof chatSession.revision === "number" ? chatSession.revision : undefined;
 
+    // Owner or collaborator editor may save
+    const existing = await ChatHistory.findOne({
+      id: chatSession.id,
+      $or: [
+        { userId: user.id },
+        { collaborators: { $elemMatch: { email: userEmail, role: "editor" } } },
+      ],
+    }).lean();
+
+    if (existing) {
+      const currentRev = normalizeRevision(
+        (existing as { revision?: number }).revision
+      );
+
+      if (
+        expectedRevision !== undefined &&
+        expectedRevision !== currentRev
+      ) {
+        return NextResponse.json(
+          {
+            error: "Conflict: project was updated elsewhere. Reload to continue.",
+            code: "REVISION_CONFLICT",
+            session: existing,
+            revision: currentRev,
+          },
+          { status: 409 }
+        );
+      }
+
+      const nextRev = nextRevision(currentRev);
+      const revFilter = revisionMatchFilter(currentRev);
+
+      const updatedSession = await ChatHistory.findOneAndUpdate(
+        { _id: (existing as { _id: unknown })._id, ...revFilter },
+        {
+          $set: {
+            ...safeFields,
+            revision: nextRev,
+            // Keep original owner; do not steal ownership from editor saves
+            userId: (existing as { userId: string }).userId,
+            userEmail: (existing as { userEmail?: string }).userEmail || userEmail,
+          },
+        },
+        { returnDocument: "after" }
+      ).lean();
+
+      if (!updatedSession) {
+        return NextResponse.json(
+          {
+            error: "Conflict: concurrent save. Reload and try again.",
+            code: "REVISION_CONFLICT",
+          },
+          { status: 409 }
+        );
+      }
+
+      try {
+        await pusherServer.trigger(`project-${chatSession.id}`, "update", {
+          id: chatSession.id,
+          refresh: true,
+          revision: nextRev,
+        });
+      } catch {
+        /* realtime optional */
+      }
+
+      return NextResponse.json({
+        success: true,
+        session: updatedSession,
+        revision: nextRev,
+      });
+    }
+
+    // New project — only the signed-in user becomes owner
     const updatedSession = await ChatHistory.findOneAndUpdate(
       { userId: user.id, id: chatSession.id },
       {
@@ -56,6 +137,7 @@ export async function POST(req: Request) {
           ...safeFields,
           userId: user.id,
           userEmail,
+          revision: 1,
         },
         $setOnInsert: {
           collaborators: [],
@@ -66,13 +148,22 @@ export async function POST(req: Request) {
     ).lean();
 
     if (updatedSession) {
-      await pusherServer.trigger(`project-${chatSession.id}`, "update", {
-        id: chatSession.id,
-        refresh: true,
-      });
+      try {
+        await pusherServer.trigger(`project-${chatSession.id}`, "update", {
+          id: chatSession.id,
+          refresh: true,
+          revision: 1,
+        });
+      } catch {
+        /* realtime optional */
+      }
     }
 
-    return NextResponse.json({ success: true, session: updatedSession });
+    return NextResponse.json({
+      success: true,
+      session: updatedSession,
+      revision: 1,
+    });
   } catch (error: unknown) {
     console.error("[CLOUD SYNC ERROR]:", error);
     return NextResponse.json(
