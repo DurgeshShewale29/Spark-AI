@@ -68,6 +68,8 @@ export {
   clearPlotCache,
 } from "./plotCache";
 export { shouldSkipReviewer, countFileStarts } from "./reviewerGate";
+export { normalizeRouterResult } from "./router";
+export { normalizePlannerPlot } from "./planner";
 export {
   runToolOrchestrator,
   runParallelSpecialists,
