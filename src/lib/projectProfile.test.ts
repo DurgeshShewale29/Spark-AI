@@ -33,6 +33,12 @@ describe("projectProfile", () => {
     expect(p.language).toBe("rust");
   });
 
+  it("does not default ambiguous files to nextjs", () => {
+    const p = detectProfileFromFiles({ "/README.md": "# hello" });
+    expect(p.id).toBe("unknown");
+    expect(p.webcontainer).toBe(false);
+  });
+
   it("resolves auto mode from prompt", () => {
     const p = resolveProjectProfile({
       mode: "auto",
