@@ -240,13 +240,19 @@ function flattenParts(promptParts: ContentInput): string {
   if (!Array.isArray(promptParts)) {
     return typeof promptParts === "string"
       ? promptParts
-      : "[Image omitted for non-Gemini provider]";
+      : "[Image omitted — Groq cannot read screenshots; use a Gemini key or describe the UI in text]";
   }
-  return promptParts
+  const hasImage = promptParts.some((p) => typeof p !== "string");
+  const text = promptParts
     .map((p) =>
-      typeof p === "string" ? p : "[Image omitted for non-Gemini provider]"
+      typeof p === "string"
+        ? p
+        : "[Image omitted — Groq cannot read screenshots; use a Gemini key or describe the UI in text]"
     )
     .join("\n");
+  return hasImage
+    ? `${text}\n\n(Vision degrade: images were attached but this provider only received text placeholders.)`
+    : text;
 }
 
 export function parseJsonLoose<T>(raw: string, fallback: T): T {
