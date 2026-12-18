@@ -72,4 +72,37 @@ export default function Page(){return null}
     const result = parseGenerateStream(`<MISMATCH requested="vue" />`);
     expect(result.mismatchTarget).toBe("vue-vite");
   });
+
+  it("ignores truncated FILE_START without FILE_END", () => {
+    const raw = `Intro
+<FILE_START path="/app/page.tsx">
+export default function Page() {
+  return <div>partial`;
+    const result = parseGenerateStream(raw);
+    expect(result.appliedChanges).toBe(0);
+    expect(result.files["/app/page.tsx"]).toBeUndefined();
+    expect(result.assistantVisibleText).toBe("Intro");
+  });
+
+  it("parses multiple complete FILE_START blocks", () => {
+    const raw = `
+<FILE_START path="/a.ts">a</FILE_END>
+<FILE_START path="/b.ts">b</FILE_END>`;
+    const result = parseGenerateStream(raw);
+    expect(result.appliedChanges).toBe(2);
+    expect(result.files["/a.ts"]).toBe("a");
+    expect(result.files["/b.ts"]).toBe("b");
+  });
+
+  it("hides incomplete thinking markers from visible text", () => {
+    const visible = visibleStreamText(
+      "Before\n<<<SPARK_THINKING>>>\nstill streaming thought"
+    );
+    expect(visible).toBe("Before");
+    expect(visible).not.toMatch(/still streaming/);
+  });
+
+  it("cuts visible text at incomplete NEW_RULE", () => {
+    expect(visibleStreamText("Ok\n<NEW_RULE>prefer")).toBe("Ok");
+  });
 });
