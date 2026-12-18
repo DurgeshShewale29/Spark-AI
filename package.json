@@ -11,7 +11,8 @@
     "test:watch": "vitest",
     "test:ci": "vitest run",
     "smoke:phase1112": "node scripts/smoke-phase1112.mjs",
-    "smoke:deep": "node scripts/deep-test.mjs"
+    "smoke:deep": "node scripts/deep-test.mjs",
+    "bridge": "node scripts/spark-bridge.mjs"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.0.1",
