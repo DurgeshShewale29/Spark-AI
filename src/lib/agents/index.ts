@@ -48,10 +48,19 @@ export {
 export {
   listFiles,
   readFile,
+  searchCode,
   applyPatch,
   executeTool,
   dirtyFilesToXml,
 } from "./tools";
+export {
+  retrieveCodeContext,
+  chunkProject,
+  embedText,
+  cosineSimilarity,
+  summarizeRetrieval,
+  EMBED_DIM,
+} from "@/lib/codebaseRag";
 export {
   runToolOrchestrator,
   runParallelSpecialists,
