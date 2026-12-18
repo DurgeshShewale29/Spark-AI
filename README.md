@@ -5,6 +5,8 @@ You prompt in chat; Spark plans, writes project files, opens them in Monaco, run
 
 It is built as a **Next.js** app with **Clerk** auth, **MongoDB** history, and a multi-agent generate pipeline.
 
+For **what we use, for what, and why not the alternatives**, see the living decision log: [`Spark.md`](./Spark.md).
+
 ---
 
 ## Table of contents

@@ -1,0 +1,214 @@
+# Spark AI — project decision log
+
+Living document: **what we use, for what, and why not the alternatives.**  
+Update this file whenever a phase ships or a major stack choice changes.  
+Roadmap checklists live in `plan.md` (local); this file is the **why** companion for the whole product.
+
+**Last updated:** 2026-12-18 (Phases **1–8** Done; **6C** deferred → Phase 15)
+
+---
+
+## 1. What Spark is
+
+Spark is a **browser IDE shell** (chat + explorer + Monaco + terminal + preview) that turns prompts into project files via a multi-agent pipeline.
+
+| Is | Is not |
+|----|--------|
+| In-browser agent IDE | Desktop IDE replacement |
+| Closed-loop fix/debug on a file map | External cloud Agent SDK / MCP host |
+| WebContainer preview for JS stacks | Full remote sandbox for every language (yet — Phase 15) |
+
+**Naming rule:** never put third-party IDE brand names in Spark UI, prompts, or user-facing docs — describe behavior in Spark’s own words.
+
+---
+
+## 2. Core stack — what / why / why not
+
+| Piece | We use | For | Why this | Why not others |
+|-------|--------|-----|----------|----------------|
+| App framework | **Next.js 16** (App Router) | Host UI + API routes | One deployable app; RSC/route handlers; Vercel-friendly | Separate SPA + API server (more ops); Remix (team already on Next) |
+| UI | **React 19** + Tailwind | IDE chrome | Fast iteration; existing components | Heavy design systems early |
+| Auth | **Clerk** | Sign-in, sessions, admin gates | Drop-in Next integration | Custom auth (time sink); Auth0 (heavier for this stage) |
+| History DB | **MongoDB + Mongoose** | Chats, rules, projects | Flexible docs for chat/history | Postgres (fine later; not required yet) |
+| Editor | **Monaco** (`@monaco-editor/react`) | Code editing | IDE-familiar; path-based files | CodeMirror (also fine; Monaco already wired) |
+| Terminal | **xterm.js** + fit addon | Shell / boot logs | Standard WC pairing | Custom log pane only (weaker UX) |
+| Preview (JS) | **WebContainers** | `npm install` + `npm run dev` in-browser | Real Node without a server VM | Iframe-only mocks (not a real runtime); always-on remote VM (cost) |
+| Realtime collab | **Pusher** | Share / typing signals | Simple pub/sub | Socket.io self-host (ops) |
+| LLM (primary) | **Gemini** (`AIza…`) via `@google/generative-ai` | Generate / plan / tools | Strong multimodal path; model fallbacks in `aiClient` | Single locked vendor |
+| LLM (fallback) | **Groq** (`gsk_…`) OpenAI-compatible | When Gemini unavailable / user key | Fast text; same wrapper | Embedding-quality RAG (we don’t use Groq for embeds) |
+| Tests | **Vitest** | Unit/agent tests | Fast, ESM-friendly | Jest (heavier for this layout) |
+| Deploy | **Vercel** | Production | Matches Next; GitHub status checks | Self-host only (optional later) |
+
+---
+
+## 3. Agent architecture
+
+### Pipeline (high level)
+
+```
+Prompt + mode → Router → Planner (plot)
+  → (optional) Backend / Frontend / Stack implementer
+  → Reviewer
+  → FILE_START XML → sanitize → workspace
+  → WebContainer (JS) OR code + run guidance (non-JS)
+```
+
+**Update / Fix / Debug** often use the **tool orchestrator** (`list_files` / `read_file` / `search_code` / `apply_patch` / `get_runtime_errors` / `finish`) instead of a full rebuild.
+
+| Piece | Path | Role |
+|-------|------|------|
+| Generate API | `src/app/api/generate/route.ts` | Auth keys, Hive inject, RAG context, stream pipeline |
+| Pipeline | `src/lib/agents/pipeline.ts` | Modes, orchestrator, specialists, AbortSignal |
+| Tools | `src/lib/agents/tools.ts` | In-memory file-map tools |
+| Orchestrator | `src/lib/agents/orchestrator.ts` | Multi-step JSON tool loop + verify |
+| Restraint | `src/lib/agents/restraint.ts` | Strip unsolicited `db.ts` / API routes |
+| Code RAG | `src/lib/codebaseRag.ts` | Chunk → local embed → top-k |
+| Terminal errors | `src/lib/terminalErrors.ts` | Compile tails → `.spark_error.log` |
+| Sanitize | `src/lib/sanitizeFiles.ts` | WC boot configs + runtime error bridge |
+| Profiles | `src/lib/projectProfile.ts` | Stack / previewKind / Auto detect |
+
+### Modes
+
+| Mode | Writes files? | Used for | Why not only one mode |
+|------|---------------|----------|------------------------|
+| **Auto** | Depends | Infer Ask vs Plan vs Agent | One button for newcomers |
+| **Ask** | No | Explain codebase / ideas | Avoid accidental file writes |
+| **Plan** | No | Architecture plot → Accept & build | Separate design from implement |
+| **Agent** | Yes | Create / update | Default builder |
+| **Multitask** | Yes | Parallel BE+FE when both needed | Faster fullstack; still restraint-gated |
+| **Debug / Fix** | Yes | Surgical patches from review / runtime errors | Don’t regenerate the whole app |
+
+---
+
+## 4. Major decisions (cross-cutting)
+
+### 4.1 Preview runtime — WebContainer
+
+| | |
+|--|--|
+| **Used for** | Live Next/Vite/etc. preview in the browser |
+| **Why** | No server to provision; real `npm` + Node |
+| **Why not only iframe HTML** | Can’t run a real Next/Vite app |
+| **Why not remote VM for everything** | Cost/latency; Phase **15** when non-JS must *run* |
+
+### 4.2 File protocol — `<FILE_START>` XML
+
+| | |
+|--|--|
+| **Used for** | Streaming file writes from models into the workspace |
+| **Why** | Works with stream parsers; WC remount/diff friendly |
+| **Why not pure tool-only patches always** | Create mode still needs bulk emit; tools win on surgical update/fix |
+
+### 4.3 Hive Mind — filter rules, not vectors
+
+| | |
+|--|--|
+| **Used for** | Global / project directives + optional auto-learned tips |
+| **How** | Cap + keyword relevance; **suggestion** vs **strict**; user Accept before save |
+| **Why not embeddings for rules** | Rules are short; empty `embedding: []` was theater (Phase 7) |
+| **Why not silent auto-learn** | Poisoned every generate; now confirm banner |
+
+### 4.4 Code RAG — local embed (Phase 8), not Hive
+
+| | |
+|--|--|
+| **Used for** | **Project source files** → relevant snippets for Ask/Agent/Fix/Debug |
+| **Chunking** | Fixed **80-line** windows, **12-line** overlap; skip `node_modules` / binaries |
+| **Embed** | Local hashed bag-of-tokens → **256-dim** vector + cosine (`method: local-embed`) |
+| **Why local** | Free, instant, works with Groq-only keys; enough for IDE-sized trees |
+| **Why not remote Gemini/OpenAI embed (yet)** | Extra latency/cost; optional later when trees are huge |
+| **Why not Atlas vector DB (yet)** | Overkill; in-memory per request is honest and simple |
+| **Fallback** | `search_code` + `read_file` / `list_files` (Phase 4 tools) |
+
+### 4.5 Restraint (Phase 7)
+
+| | |
+|--|--|
+| **Used for** | Stop inventing DB/API on “landing page” prompts |
+| **How** | `needsDatabase` / `needsApi` (default false); Backend skipped; strip unsolicited XML |
+| **Deps** | Missing package → **Install** click (not zero-click) |
+
+---
+
+## 5. Phases — status & decisions
+
+### Done
+
+| Phase | Status | What shipped | Key “why not” |
+|-------|--------|--------------|---------------|
+| **1** Verify / Fix | Done | Runtime + terminal compile tails → Fix with AI; surgical patches; one-shot auto-fix | Don’t force full rebuild prompts |
+| **2** Debug | Done | Review/findings → allow-listed patches + checklist | Don’t regenerate whole app |
+| **3** Modes | Done | Plan / Ask / Agent / Multitask / Debug / Auto in composer | Single generate path was too blunt |
+| **4** Tools + orchestrator | Done | Tool loop on file map; verify rounds | Dumping entire tree every turn doesn’t scale |
+| **5** UX + cancel | Done | Stop aborts provider work; thinking/timeline UX | Fake cancel that leaves servers burning |
+| **6A/6B** Stack + thinking | Done | Profiles, stack implementer, live thinking, static HTML preview | Pretending Python boots in WC |
+| **6C** Remote run | **→ Phase 15** | — | Needs real remote/runtime bridge |
+| **7** Restraint + Hive hygiene | Done | needsApi/DB, confirm rules/deps, suggestion vs strict | Forced fullstack + silent Hive |
+| **8** Codebase RAG | Done | Chunk → local-embed → top-k; `[Agent: RAG]` | Fake Hive vectors; dumping all files |
+
+### Upcoming (candidates)
+
+| Phase | Intent | Notes |
+|-------|--------|-------|
+| **9** Reliability / cost / speed | Cache plots, smarter model routing | Generates are multi-call expensive |
+| **10** Cloud hardiness | Mongo/share/Pusher resilience | Signed-in UX breaks on Atlas IP issues |
+| **11** Tests & CI gates | Expand vitest + smoke in CI | Prevent mode/tool regressions |
+| **12** IDE UX depth | Diff-before-apply, split `page.tsx` | Trust + maintainability |
+| **13** Templates / memory / checkpoints | Minimal starters; per-project prefs | Faster starts without forced DB |
+| **14** Security | Rate limits, secret scan, rule sanitize | Public generate needs guardrails |
+| **15** Remote runtimes | True non-JS preview (**implements 6C**) | Completes “any language” |
+| **16** Vision / media | Image→UI reliability | Provider-dependent today |
+
+---
+
+## 6. Important file map
+
+```
+src/app/page.tsx              IDE shell (chat, WC boot, Fix/Hive/dep UI)
+src/app/api/generate/         Main agent entry
+src/app/api/rules/            Hive CRUD
+src/app/admin/                Hive admin UI
+src/lib/agents/               Pipeline, tools, orchestrator, specialists
+src/lib/codebaseRag.ts        Phase 8 RAG
+src/lib/terminalErrors.ts     Phase 1 compile capture
+src/lib/projectProfile.ts     Stack profiles
+src/models/                   Mongo schemas (ChatHistory, GlobalRule, …)
+scripts/smoke-*.mjs           Manual smokes (restraint, RAG, …)
+plan.md                       Phase checklists (gitignored locally)
+Spark.md                      This decision log (keep in git)
+```
+
+---
+
+## 7. How to update this file
+
+When you finish a phase or change a stack choice:
+
+1. Update **Last updated** + phase table in §5.
+2. Add/adjust a **what / why / why not** row in §2 or §4.
+3. Keep `plan.md` exit criteria in sync (Done vs deferred).
+4. Prefer short decision tables over long prose.
+5. Never document fake capabilities (e.g. “neural Hive vectors” without a real index).
+
+### Template for a new decision
+
+```markdown
+### N.x Title
+| | |
+|--|--|
+| **Used for** | … |
+| **We use** | … |
+| **Why** | … |
+| **Why not** | … |
+```
+
+---
+
+## 8. Related docs
+
+| Doc | Role |
+|-----|------|
+| `README.md` | User/dev onboarding, flow diagrams |
+| `plan.md` | Phase exit criteria (local planning) |
+| `SECURITY.md` | Security policy |
+| `Spark.md` | **This file** — architecture & decision log |
