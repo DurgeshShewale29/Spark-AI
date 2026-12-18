@@ -1,5 +1,5 @@
 /**
- * Phase 7 restraint smoke — backend generate streams.
+ * Restraint smoke — backend generate streams.
  * Expects: landing/counter → no db.ts/API files; notes+save → can include db/api.
  */
 const BASE = process.env.BASE_URL || "http://localhost:3000";
@@ -60,7 +60,7 @@ function log(name, ok, detail = "") {
   return ok;
 }
 
-console.log(`\n=== Phase 7 smoke @ ${BASE} ===\n`);
+console.log(`\n=== Restraint smoke @ ${BASE} ===\n`);
 
 // Enhance should keep scope minimal (no invented Mongo)
 {
