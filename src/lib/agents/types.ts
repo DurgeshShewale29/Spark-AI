@@ -99,6 +99,8 @@ export type PipelineInput = {
   systemPromptBase: string;
   finalPromptText: string;
   currentFiles: Record<string, string> | null | undefined;
+  /** Phase 8 — ranked code snippets for orchestrator / Ask fallback */
+  retrievedContext?: string;
   attachedImages?: string[];
   onProgress: ProgressEmit;
   /** Client Stop — aborts provider requests (Gemini/Groq signal) and abandons in-flight waits */
