@@ -28,6 +28,10 @@ import { formatPlotMarkdown } from "./plotFormat";
 import { ASK_SYSTEM } from "./prompts";
 import { buildThinkingBlock } from "./thinking";
 import { inferAutoAgentMode } from "@/lib/projectProfile";
+import {
+  retrieveCodeContext,
+  summarizeRetrieval,
+} from "@/lib/codebaseRag";
 import type {
   AgentMode,
   ArchitecturePlot,
@@ -82,6 +86,7 @@ export async function runAgentPipeline(
     conversationTranscript,
     finalPromptText,
     currentFiles,
+    retrievedContext: retrievedContextInput = "",
     attachedImages,
     onProgress,
     signal,
@@ -185,6 +190,19 @@ ${generateMode === "debug" || agentMode === "debug" ? "DEBUG MODE" : "FIX MODE"}
   // ——— Ask: read-only Q&A (no file writes) ———
   if (agentMode === "ask") {
     onProgress(progressLine("Ask", "Read-only answer (no file writes)…"));
+    if (retrievedContextInput.trim()) {
+      onProgress(
+        progressLine("RAG", "Ask mode using retrieved codebase snippets…")
+      );
+    } else if (currentFiles && Object.keys(currentFiles).length > 20) {
+      const rag = retrieveCodeContext({
+        query: latestUserMessage,
+        files: currentFiles,
+        k: 10,
+        maxChars: 20_000,
+      });
+      onProgress(progressLine("RAG", summarizeRetrieval(rag)));
+    }
     const fileList = Object.keys(currentFiles || {})
       .sort()
       .slice(0, 60)
@@ -333,6 +351,19 @@ USER INTENT: ask / explain. Markdown only. NO file XML.`,
     !seedPlot;
 
   if (useOrchestrator) {
+    let retrievedContext = retrievedContextInput;
+    if (!retrievedContext.trim() && currentFiles) {
+      const rag = retrieveCodeContext({
+        query: `${latestUserMessage}\n${plot.title}\n${(plot.features || []).join(" ")}`,
+        files: currentFiles,
+        k: 10,
+        maxChars: 20_000,
+      });
+      retrievedContext = rag.contextBlock;
+      onProgress(progressLine("RAG", summarizeRetrieval(rag)));
+    } else if (retrievedContext.trim()) {
+      onProgress(progressLine("RAG", "Using pre-retrieved codebase context…"));
+    }
     return runToolOrchestrator({
       model: mainModel,
       userRequest: latestUserMessage,
@@ -343,6 +374,7 @@ USER INTENT: ask / explain. Markdown only. NO file XML.`,
       onProgress,
       signal,
       verifyRounds: runtimeErrors.length ? 2 : 0,
+      retrievedContext,
     });
   }
 
@@ -371,6 +403,22 @@ ${
     : ""
 }
 `;
+    let retrievedContext = retrievedContextInput;
+    if (!retrievedContext.trim()) {
+      const rag = retrieveCodeContext({
+        query: `${latestUserMessage}\n${runtimeErrors.slice(0, 3).join("\n")}\n${(
+          debugFindings || []
+        )
+          .map((f) => `${f.file || ""} ${f.message}`)
+          .join("\n")}`,
+        files: currentFiles,
+        boostPaths: allowed || [],
+        k: 10,
+        maxChars: 18_000,
+      });
+      retrievedContext = rag.contextBlock;
+      onProgress(progressLine("RAG", summarizeRetrieval(rag)));
+    }
     return runToolOrchestrator({
       model: mainModel,
       userRequest: repairRequest,
@@ -383,6 +431,7 @@ ${
       surgical: true,
       verifyRounds: 2,
       signal,
+      retrievedContext,
     });
   }
 
@@ -463,6 +512,11 @@ ${
   let frontendGeneratedCode = "";
 
   if (agentMode === "multitask" && includeBackend && includeFrontend) {
+    if (retrievedContextInput.trim()) {
+      onProgress(
+        progressLine("RAG", "Multitask specialists using retrieved codebase context…")
+      );
+    }
     // True parallel: FE uses plot apiContracts as the contract (not waiting on BE text).
     const plotContract = `API / data contracts from architecture plot (parallel Multitask — Backend is running concurrently; do not wait for its files):\n${JSON.stringify(
       { apiContracts: plot.apiContracts, dataModel: plot.dataModel },

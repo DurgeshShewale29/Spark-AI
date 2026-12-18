@@ -58,6 +58,8 @@ export async function runToolOrchestrator(options: {
   surgical?: boolean;
   /** Extra verify passes when runtime errors were provided (forces replan/patch before finish). */
   verifyRounds?: number;
+  /** Phase 8 RAG snippets already ranked for this request */
+  retrievedContext?: string;
   signal?: AbortSignal;
 }): Promise<PipelineStreamResult> {
   const {
@@ -70,6 +72,7 @@ export async function runToolOrchestrator(options: {
     onProgress,
     allowedPaths,
     surgical = false,
+    retrievedContext = "",
     signal,
   } = options;
 
@@ -140,6 +143,11 @@ ${
 User request:
 ${userRequest}
 
+${
+  retrievedContext.trim()
+    ? `RELEVANT CODE (retrieved; use search_code / read_file for more):\n${retrievedContext.trim().slice(0, 20000)}\n`
+    : ""
+}
 Tool transcript:
 ${transcript.join("\n") || "(none yet)"}
 
