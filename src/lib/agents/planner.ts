@@ -28,6 +28,85 @@ const EMPTY_PLOT: ArchitecturePlot = {
   previewKind: "webcontainer",
 };
 
+/** Pure planner post-process — unit-tested without an LLM. */
+export function normalizePlannerPlot(
+  plot: Partial<ArchitecturePlot> | null | undefined,
+  router: Pick<RouterResult, "scope">,
+  latestUserMessage: string,
+  projectProfile?: {
+    language?: string;
+    stack?: string;
+    packageManager?: string;
+    runCommands?: string[];
+    previewKind?: string;
+  } | null
+): ArchitecturePlot {
+  const inferred = inferNeedsFromPrompt(latestUserMessage);
+
+  let dataModel = Array.isArray(plot?.dataModel) ? plot!.dataModel! : EMPTY_PLOT.dataModel;
+  let apiContracts = Array.isArray(plot?.apiContracts)
+    ? plot!.apiContracts!
+    : EMPTY_PLOT.apiContracts;
+
+  let needsDatabase =
+    typeof plot?.needsDatabase === "boolean"
+      ? plot.needsDatabase
+      : inferred.needsDatabase || dataModel.length > 0;
+  let needsApi =
+    typeof plot?.needsApi === "boolean"
+      ? plot.needsApi
+      : inferred.needsApi || apiContracts.length > 0 || needsDatabase;
+
+  // Hard restraint: clear invented API/DB when the ask is UI-only (any router scope)
+  if (
+    !inferred.needsDatabase &&
+    !inferred.needsApi &&
+    (router.scope === "frontend_only" || looksUiOnly(latestUserMessage))
+  ) {
+    needsDatabase = false;
+    needsApi = false;
+    dataModel = [];
+    apiContracts = [];
+  }
+  if (!needsDatabase) dataModel = [];
+  if (!needsApi) apiContracts = [];
+
+  return {
+    title: plot?.title || EMPTY_PLOT.title,
+    summary: plot?.summary || EMPTY_PLOT.summary,
+    decisions:
+      Array.isArray(plot?.decisions) && plot!.decisions!.length
+        ? plot!.decisions!
+        : EMPTY_PLOT.decisions,
+    features: Array.isArray(plot?.features) ? plot!.features! : EMPTY_PLOT.features,
+    dataModel,
+    apiContracts,
+    fileTree: (Array.isArray(plot?.fileTree) ? plot!.fileTree! : EMPTY_PLOT.fileTree).filter(
+      (f) =>
+        needsDatabase ||
+        (!/\/lib\/db\.ts$/i.test(f) && !/db\.ts$/i.test(f))
+    ),
+    uiSections: Array.isArray(plot?.uiSections) ? plot!.uiSections! : EMPTY_PLOT.uiSections,
+    risks: Array.isArray(plot?.risks) ? plot!.risks! : EMPTY_PLOT.risks,
+    needsDatabase,
+    needsApi,
+    language: plot?.language || projectProfile?.language || EMPTY_PLOT.language,
+    stack: plot?.stack || projectProfile?.stack || EMPTY_PLOT.stack,
+    packageManager:
+      plot?.packageManager ||
+      projectProfile?.packageManager ||
+      EMPTY_PLOT.packageManager,
+    runCommands:
+      Array.isArray(plot?.runCommands) && plot!.runCommands!.length
+        ? plot!.runCommands!
+        : projectProfile?.runCommands || EMPTY_PLOT.runCommands,
+    previewKind:
+      plot?.previewKind ||
+      (projectProfile?.previewKind as ArchitecturePlot["previewKind"]) ||
+      EMPTY_PLOT.previewKind,
+  };
+}
+
 export async function runPlannerAgent(options: {
   model: GenerativeModel;
   latestUserMessage: string;
@@ -128,73 +207,7 @@ If previewKind is not webcontainer, do NOT invent Next.js App Router files.`;
 
   const res = await model.generateContent(prompt);
   const plot = parseJsonLoose<ArchitecturePlot>(res.response.text(), EMPTY_PLOT);
-  const inferred = inferNeedsFromPrompt(latestUserMessage);
-
-  let dataModel = Array.isArray(plot.dataModel) ? plot.dataModel : EMPTY_PLOT.dataModel;
-  let apiContracts = Array.isArray(plot.apiContracts)
-    ? plot.apiContracts
-    : EMPTY_PLOT.apiContracts;
-
-  let needsDatabase =
-    typeof plot.needsDatabase === "boolean"
-      ? plot.needsDatabase
-      : inferred.needsDatabase || dataModel.length > 0;
-  let needsApi =
-    typeof plot.needsApi === "boolean"
-      ? plot.needsApi
-      : inferred.needsApi || apiContracts.length > 0 || needsDatabase;
-
-  // Hard restraint: clear invented API/DB when the ask is UI-only (any router scope)
-  if (
-    !inferred.needsDatabase &&
-    !inferred.needsApi &&
-    (router.scope === "frontend_only" || looksUiOnly(latestUserMessage))
-  ) {
-    needsDatabase = false;
-    needsApi = false;
-    dataModel = [];
-    apiContracts = [];
-  }
-  if (!needsDatabase) dataModel = [];
-  if (!needsApi) apiContracts = [];
-
-  const normalized: ArchitecturePlot = {
-    title: plot.title || EMPTY_PLOT.title,
-    summary: plot.summary || EMPTY_PLOT.summary,
-    decisions:
-      Array.isArray(plot.decisions) && plot.decisions.length
-        ? plot.decisions
-        : EMPTY_PLOT.decisions,
-    features: Array.isArray(plot.features) ? plot.features : EMPTY_PLOT.features,
-    dataModel,
-    apiContracts,
-    fileTree: (Array.isArray(plot.fileTree) ? plot.fileTree : EMPTY_PLOT.fileTree).filter(
-      (f) =>
-        needsDatabase ||
-        (!/\/lib\/db\.ts$/i.test(f) && !/db\.ts$/i.test(f))
-    ),
-    uiSections: Array.isArray(plot.uiSections) ? plot.uiSections : EMPTY_PLOT.uiSections,
-    risks: Array.isArray(plot.risks) ? plot.risks : EMPTY_PLOT.risks,
-    needsDatabase,
-    needsApi,
-    language:
-      plot.language ||
-      projectProfile?.language ||
-      EMPTY_PLOT.language,
-    stack: plot.stack || projectProfile?.stack || EMPTY_PLOT.stack,
-    packageManager:
-      plot.packageManager ||
-      projectProfile?.packageManager ||
-      EMPTY_PLOT.packageManager,
-    runCommands:
-      Array.isArray(plot.runCommands) && plot.runCommands.length
-        ? plot.runCommands
-        : projectProfile?.runCommands || EMPTY_PLOT.runCommands,
-    previewKind:
-      plot.previewKind ||
-      (projectProfile?.previewKind as ArchitecturePlot["previewKind"]) ||
-      EMPTY_PLOT.previewKind,
-  };
+  const normalized = normalizePlannerPlot(plot, router, latestUserMessage, projectProfile);
 
   onProgress(
     progressLine(
