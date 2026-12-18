@@ -64,7 +64,29 @@ import {
 import { FileExplorer } from "@/components/ide/FileExplorer";
 import { PatchReviewModal } from "@/components/ide/PatchReviewModal";
 import { GoToFileModal } from "@/components/ide/GoToFileModal";
+import { NonWcPreviewPanel } from "@/components/ide/NonWcPreviewPanel";
 import { computePatchSet, type PatchSet } from "@/lib/patchReview";
+import {
+  DEFAULT_PROJECT_PREFS,
+  makeCheckpointId,
+  normalizeCheckpoints,
+  normalizeProjectPrefs,
+  pushCheckpoint,
+  type ProjectCheckpoint,
+  type ProjectPrefs,
+} from "@/lib/projectMemory";
+import { getStarter, listStarters } from "@/lib/starters";
+import {
+  DEFAULT_BRIDGE_URL,
+  type RuntimeBridgeSession,
+} from "@/lib/runtimeBridge";
+import { buildProjectZip, downloadBlob } from "@/lib/exportZip";
+import {
+  guessStackBlitzTemplate,
+  projectHasPackageJson,
+  toStackBlitzFiles,
+  openInCodesandbox,
+} from "@/lib/openExternalSandbox";
 
 interface ISpeechRecognitionEvent {
   resultIndex: number;
@@ -133,6 +155,10 @@ type ChatSession = {
   prompt?: string;
   /** Phase 10 — cloud optimistic concurrency */
   revision?: number;
+  /** Phase 13 — per-project memory (not Hive) */
+  prefs?: ProjectPrefs;
+  /** Phase 13 — named restores (beyond rewind) */
+  checkpoints?: ProjectCheckpoint[];
 };
 
 const generateUniqueId = () => {
@@ -449,6 +475,14 @@ function HomeContent() {
     files,
   });
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isCheckpointOpen, setIsCheckpointOpen] = useState(false);
+  const [checkpointName, setCheckpointName] = useState("");
+  const [prefsDraft, setPrefsDraft] = useState<ProjectPrefs>({ ...DEFAULT_PROJECT_PREFS });
+  const [runtimeBridge, setRuntimeBridge] = useState<RuntimeBridgeSession>({
+    status: "disconnected",
+    baseUrl: DEFAULT_BRIDGE_URL,
+    previewUrl: null,
+  });
   const [isUploadModalOpen, setIsUploadModalOpen] = useState(false);
   const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
   const [overwriteWarningOpen, setOverwriteWarningOpen] = useState(false);
@@ -689,6 +723,7 @@ function HomeContent() {
                 setStackMode(current.stackMode);
               }
               if (typeof current.customStack === "string") setCustomStack(current.customStack);
+              setPrefsDraft(normalizeProjectPrefs(current.prefs));
               const prevFilesStr = JSON.stringify(filesRef.current || {});
               const newFilesStr = JSON.stringify(current.files || {});
 
@@ -721,6 +756,7 @@ function HomeContent() {
               setStackMode(current.stackMode);
             }
             if (typeof current.customStack === "string") setCustomStack(current.customStack);
+            setPrefsDraft(normalizeProjectPrefs(current.prefs));
 
             // Only reboot the container if the code files ACTUALLY changed
             const prevFilesStr = JSON.stringify(filesRef.current || {});
@@ -989,6 +1025,8 @@ function HomeContent() {
       isPinned: chatToSave.isPinned,
       isDeleted: chatToSave.isDeleted,
       revision,
+      prefs: chatToSave.prefs ?? DEFAULT_PROJECT_PREFS,
+      checkpoints: chatToSave.checkpoints ?? [],
     };
 
     const postSave = (attempt: number): Promise<Response> =>
@@ -1037,6 +1075,7 @@ function HomeContent() {
             if (currentChatId === chatToSave.id) {
               if (Array.isArray(remote.messages)) setMessages(remote.messages);
               if (remote.files) setFiles(remote.files);
+              setPrefsDraft(normalizeProjectPrefs(remote.prefs));
             }
           }
           return;
@@ -1922,6 +1961,7 @@ function HomeContent() {
       setMessages(initialMessages);
 
       const importStackMode: StackSelectionMode = detected.webcontainer ? "preset" : "custom";
+      const importPrefs = { ...DEFAULT_PROJECT_PREFS };
       const newChat: ChatSession = {
         id: generateUniqueId(),
         title: `Import: ${file.name}`,
@@ -1933,9 +1973,12 @@ function HomeContent() {
         isPinned: false,
         isDeleted: false,
         userId: userId || undefined,
-        timestamp: Date.now()
+        timestamp: Date.now(),
+        prefs: importPrefs,
+        checkpoints: [],
       };
 
+      setPrefsDraft(importPrefs);
       setCurrentChatId(newChat.id);
       saveHistory([newChat, ...history], newChat);
       setPreviewKey(prev => prev + 1);
@@ -1981,6 +2024,222 @@ function HomeContent() {
 
     setPreviewKey(prev => prev + 1);
     setIsUpdating(false);
+  };
+
+  /** Phase 13 — apply static starter (no LLM, no forced DB). */
+  const applyStarter = (starterId: string) => {
+    const pack = getStarter(starterId);
+    if (!pack) return;
+
+    if (abortController) {
+      abortController.abort();
+      setAbortController(null);
+    }
+    setLoading(false);
+    setIsStreaming(false);
+    setIsUpdating(false);
+    setError(null);
+    setContinueState(null);
+
+    const prepared = sanitizeAndPrepareFiles(
+      { ...pack.files },
+      pack.framework,
+      false,
+      { webcontainer: true }
+    );
+    const prefs = { ...DEFAULT_PROJECT_PREFS };
+    const initialMessages: Message[] = [
+      {
+        id: generateUniqueId(),
+        role: "user",
+        content: `Start from template: ${pack.label}`,
+      },
+      {
+        id: generateUniqueId(),
+        role: "assistant",
+        content: `Applied **${pack.label}** (${pack.description}). Local state only — no database or API files. Ask me to extend it anytime.`,
+        fileSnapshot: prepared,
+      },
+    ];
+
+    const newChat: ChatSession = {
+      id: generateUniqueId(),
+      title: pack.label,
+      messages: initialMessages,
+      framework: pack.framework,
+      stackMode: "preset",
+      files: prepared,
+      isPinned: false,
+      isDeleted: false,
+      userId: userId || undefined,
+      timestamp: Date.now(),
+      prefs,
+      checkpoints: [],
+    };
+
+    setFramework(pack.framework);
+    setStackMode("preset");
+    setCustomStack("");
+    setFiles(prepared);
+    setMessages(initialMessages);
+    setCurrentChatId(newChat.id);
+    setPrefsDraft(prefs);
+    setActiveTab("workspace");
+    setActiveView("preview");
+    setChatCollapsed(false);
+    setExplorerOpen(true);
+    saveHistory([newChat, ...history.filter((h) => !h.isDeleted || h.id !== newChat.id)], newChat);
+    setPreviewKey((prev) => prev + 1);
+  };
+
+  const currentSessionPrefs = (): ProjectPrefs => {
+    if (currentChatId) {
+      const chat = history.find((h) => h.id === currentChatId);
+      if (chat?.prefs) return normalizeProjectPrefs(chat.prefs);
+      return { ...DEFAULT_PROJECT_PREFS };
+    }
+    return normalizeProjectPrefs(prefsDraft);
+  };
+
+  const persistSessionPatch = (patch: Partial<ChatSession>) => {
+    if (!currentChatId) return;
+    const chat = history.find((h) => h.id === currentChatId);
+    if (!chat) return;
+    const updatedChat = { ...chat, ...patch, timestamp: Date.now() };
+    const updated = history.map((h) => (h.id === currentChatId ? updatedChat : h));
+    saveHistory(updated, updatedChat);
+  };
+
+  const saveNamedCheckpoint = async () => {
+    if (!files || !currentChatId) {
+      setError("Open a project before saving a checkpoint.");
+      return;
+    }
+    const name = checkpointName.trim() || `Checkpoint ${new Date().toLocaleString()}`;
+    let snap: ProjectFiles = { ...files };
+    if (vmRef.current) {
+      try {
+        const fsSnapshot = await getFsSnapshot(vmRef.current);
+        if (fsSnapshot && Object.keys(fsSnapshot).length > 0) {
+          const synced: ProjectFiles = {};
+          Object.entries(fsSnapshot).forEach(([path, content]) => {
+            if (
+              path.includes("node_modules") ||
+              path.includes(".next") ||
+              path.includes("dist") ||
+              path.includes(".git") ||
+              path.includes("package-lock.json")
+            ) {
+              return;
+            }
+            const cleanPath = path.startsWith("/") ? path : `/${path}`;
+            synced[cleanPath] = content;
+          });
+          if (Object.keys(synced).length > 0) snap = synced;
+        }
+      } catch {
+        /* use React files */
+      }
+    }
+    const chat = history.find((h) => h.id === currentChatId);
+    const existing = normalizeCheckpoints(chat?.checkpoints);
+    const next = pushCheckpoint(existing, {
+      id: makeCheckpointId(),
+      name,
+      createdAt: Date.now(),
+      files: snap,
+      messageIndex: messages.length - 1,
+    });
+    setFiles(snap);
+    persistSessionPatch({ files: snap, checkpoints: next });
+    setCheckpointName("");
+    setIsCheckpointOpen(false);
+  };
+
+  const restoreNamedCheckpoint = async (cp: ProjectCheckpoint) => {
+    const confirmed = window.confirm(
+      `Restore checkpoint “${cp.name}”? Chat history is kept; only project files change.`
+    );
+    if (!confirmed) return;
+    setIsUpdating(true);
+    setFiles(cp.files);
+    persistSessionPatch({ files: cp.files });
+    if (vmRef.current) {
+      try {
+        const create: Record<string, string> = {};
+        Object.entries(cp.files).forEach(([path, content]) => {
+          create[path.replace(/^\//, "")] = content;
+        });
+        const destroy: string[] = [];
+        if (files) {
+          Object.keys(files).forEach((path) => {
+            if (!cp.files[path] && !cp.files[`/${path.replace(/^\//, "")}`]) {
+              destroy.push(path.replace(/^\//, ""));
+            }
+          });
+        }
+        await applyFsDiff(vmRef.current, { create, destroy });
+      } catch {
+        setPreviewKey((prev) => prev + 1);
+      }
+    } else {
+      setPreviewKey((prev) => prev + 1);
+    }
+    setIsUpdating(false);
+    setIsCheckpointOpen(false);
+  };
+
+  const saveProjectPrefs = () => {
+    const next = normalizeProjectPrefs(prefsDraft);
+    setPrefsDraft(next);
+    if (currentChatId) {
+      persistSessionPatch({ prefs: next });
+    }
+    setIsSettingsOpen(false);
+  };
+
+  /** Phase 15 — local ZIP fallback (secret-scan gated). */
+  const handleDownloadZip = async () => {
+    if (!files) {
+      setError("No project files to download.");
+      return;
+    }
+    const result = await buildProjectZip(
+      files,
+      `${(history.find((h) => h.id === currentChatId)?.title || "spark-project")
+        .replace(/[^\w\-]+/g, "-")
+        .slice(0, 40)}.zip`
+    );
+    if (!result.ok) {
+      setError(result.error);
+      return;
+    }
+    downloadBlob(result.blob, result.filename);
+  };
+
+  /** Phase 15 — StackBlitz fallback for Node-ish trees. */
+  const handleOpenStackBlitz = async () => {
+    if (!files || !projectHasPackageJson(files)) {
+      setError("StackBlitz needs a package.json project.");
+      return;
+    }
+    try {
+      const sdk = (await import("@stackblitz/sdk")).default;
+      sdk.openProject(
+        {
+          title:
+            history.find((h) => h.id === currentChatId)?.title || "Spark project",
+          description: "Opened from Spark AI",
+          template: guessStackBlitzTemplate(files),
+          files: toStackBlitzFiles(files),
+        },
+        { newWindow: true }
+      );
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Failed to open StackBlitz"
+      );
+    }
   };
 
   const handleStopGeneration = () => {
@@ -2155,6 +2414,9 @@ function HomeContent() {
 
     let currentMessages = options.overrideMessages !== undefined ? options.overrideMessages : messages;
     let currentFilesState = files;
+    // Locals — React state setters do not update closed-over values mid-async
+    let sessionChatId: string | null = currentChatId;
+    let sessionPrefs: ProjectPrefs = currentSessionPrefs();
 
     if (options.forceCreate) {
       currentMessages = [];
@@ -2162,6 +2424,9 @@ function HomeContent() {
       setFiles(null);
       setMessages([]);
       setCurrentChatId(null);
+      setPrefsDraft({ ...DEFAULT_PROJECT_PREFS });
+      sessionChatId = null;
+      sessionPrefs = { ...DEFAULT_PROJECT_PREFS };
       isUpdateMode = false;
     }
 
@@ -2254,13 +2519,14 @@ function HomeContent() {
     const activeFramework = options.overrideFramework || framework;
     let streamedVisible = "";
 
-    if (currentChatId) {
+    if (sessionChatId) {
       const syncMode = isUpdateMode ? 'refactor' : (!currentFilesState ? 'architect' : 'chat');
+      const typingId = sessionChatId;
       setTimeout(() => {
         fetch('/api/share/typing', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: currentChatId, mode: syncMode })
+          body: JSON.stringify({ id: typingId, mode: syncMode })
         }).catch(() => { });
       }, 0);
     }
@@ -2303,6 +2569,7 @@ function HomeContent() {
           runtimeErrors: isFixMode ? errorsForFix : undefined,
           reviewText: isDebugMode ? reviewForDebug : undefined,
           findings: isDebugMode ? options.findings : undefined,
+          prefs: sessionPrefs,
         }),
         signal: controller.signal
       });
@@ -2500,8 +2767,8 @@ function HomeContent() {
         );
       }
 
-      const chatId = currentChatId || generateUniqueId();
-      const existingChat = currentChatId ? history.find(h => h.id === currentChatId) : null;
+      const chatId = sessionChatId || generateUniqueId();
+      const existingChat = sessionChatId ? history.find(h => h.id === sessionChatId) : null;
       let chatTitle = existingChat?.title;
 
       if (!chatTitle) {
@@ -2532,9 +2799,11 @@ function HomeContent() {
         userId: userId || undefined,
         timestamp: Date.now(),
         revision: existingChat?.revision,
+        prefs: existingChat?.prefs ?? sessionPrefs,
+        checkpoints: existingChat?.checkpoints ?? [],
       };
 
-      if (currentChatId && !options.forceCreate) {
+      if (sessionChatId && !options.forceCreate) {
         saveHistory(history.map(h => h.id === chatId ? newChat : h), newChat);
       } else {
         setCurrentChatId(chatId);
@@ -2603,9 +2872,9 @@ function HomeContent() {
         });
 
         // Persist aborted runs so History / cloud sync / Continue survive refresh
-        const chatId = currentChatId || generateUniqueId();
-        const existingChat = currentChatId
-          ? history.find((h) => h.id === currentChatId)
+        const chatId = sessionChatId || generateUniqueId();
+        const existingChat = sessionChatId
+          ? history.find((h) => h.id === sessionChatId)
           : null;
         const titleSource =
           newMessagesToSend[newMessagesToSend.length - 1]?.content ||
@@ -2642,9 +2911,11 @@ function HomeContent() {
           userId: userId || undefined,
           timestamp: Date.now(),
           revision: existingChat?.revision,
+          prefs: existingChat?.prefs ?? sessionPrefs,
+          checkpoints: existingChat?.checkpoints ?? [],
         };
-        if (!currentChatId) setCurrentChatId(chatId);
-        if (currentChatId && existingChat) {
+        if (!sessionChatId) setCurrentChatId(chatId);
+        if (sessionChatId && existingChat) {
           saveHistory(
             history.map((h) => (h.id === chatId ? draft : h)),
             draft
@@ -2753,6 +3024,7 @@ function HomeContent() {
       setStackMode("preset");
     }
     setCustomStack(typeof chat.customStack === "string" ? chat.customStack : "");
+    setPrefsDraft(normalizeProjectPrefs(chat.prefs));
     setCurrentChatId(chat.id);
     setActiveTab('workspace');
 
@@ -2980,6 +3252,7 @@ function HomeContent() {
     setMessages([]);
     setInputPrompt("");
     setCurrentChatId(null);
+    setPrefsDraft({ ...DEFAULT_PROJECT_PREFS });
     setActiveTab("workspace");
     setChatCollapsed(false);
     setExplorerOpen(true);
@@ -3425,11 +3698,7 @@ function HomeContent() {
     return sortedHistory.filter(h => !h.isDeleted && (!h.userId || h.userId === user?.id));
   })();
 
-  const SUGGESTIONS = [
-    { text: "SaaS landing page" },
-    { text: "React admin dashboard" },
-    { text: "Next.js blog with MDX" },
-  ];
+  const STARTER_CHIPS = listStarters();
 
   const isEmptyHome =
     !files &&
@@ -3975,18 +4244,18 @@ function HomeContent() {
 
       {isSettingsOpen && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4 animate-in fade-in duration-300">
-          <div className="bg-gray-900 border border-gray-800 p-6 rounded-2xl w-full max-w-md shadow-[0_20px_60px_-15px_rgba(0,0,0,0.5)] relative animate-in slide-in-from-top-8 zoom-in-95 duration-300 ease-out">
+          <div className="bg-gray-900 border border-gray-800 p-6 rounded-2xl w-full max-w-md shadow-[0_20px_60px_-15px_rgba(0,0,0,0.5)] relative animate-in slide-in-from-top-8 zoom-in-95 duration-300 ease-out max-h-[90vh] overflow-y-auto">
             <button onClick={() => setIsSettingsOpen(false)} className="absolute top-4 right-4 text-gray-500 hover:text-white transition-colors">
               <X className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-3 mb-2">
               <div className="p-2 bg-blue-500/10 rounded-lg"><Settings className="w-5 h-5 text-blue-500" /></div>
-              <h2 className="text-xl font-bold text-white">API Settings</h2>
+              <h2 className="text-xl font-bold text-white">Settings</h2>
             </div>
-            <p className="text-sm text-gray-400 mb-6">Enter your own API key to bypass limits.</p>
+            <p className="text-sm text-gray-400 mb-6">API keys, patches, and per-project memory.</p>
             <div className="space-y-4">
               <input type="password" value={customApiKey} onChange={(e) => saveApiKey(e.target.value)} placeholder="API..." className="w-full bg-gray-950 border border-gray-800 rounded-xl px-4 py-3 text-sm text-white focus:ring-2 focus:ring-blue-500 transition-all outline-none" />
-              <label className="flex items-start gap-3 mb-4 p-3 rounded-xl border border-gray-800 bg-gray-950/50 cursor-pointer">
+              <label className="flex items-start gap-3 p-3 rounded-xl border border-gray-800 bg-gray-950/50 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={autoApplyPatches}
@@ -3998,8 +4267,116 @@ function HomeContent() {
                   <span className="block text-[11px] text-gray-500 mt-0.5">Skip the diff review modal on update/fix runs.</span>
                 </span>
               </label>
-              <button onClick={() => setIsSettingsOpen(false)} className="w-full bg-white text-black font-semibold py-3 rounded-xl hover:bg-gray-200 transition-all active:scale-[0.98] hover:shadow-lg">Save & Close</button>
+
+              <div className="rounded-xl border border-gray-800 bg-gray-950/50 p-3 space-y-3">
+                <p className="text-sm font-medium text-white">Project memory</p>
+                <p className="text-[11px] text-gray-500">This chat only — not Hive global rules.</p>
+                <label className="flex items-start gap-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={prefsDraft.noDbUnlessAsked !== false}
+                    onChange={(e) =>
+                      setPrefsDraft((p) => ({ ...p, noDbUnlessAsked: e.target.checked }))
+                    }
+                    className="mt-1"
+                  />
+                  <span className="text-sm text-gray-300">
+                    No database unless asked
+                    <span className="block text-[11px] text-gray-500 mt-0.5">
+                      Bias agents away from /lib/db.ts and API routes.
+                    </span>
+                  </span>
+                </label>
+                <input
+                  value={prefsDraft.designTokens?.primary || ""}
+                  onChange={(e) =>
+                    setPrefsDraft((p) => ({
+                      ...p,
+                      designTokens: { ...p.designTokens, primary: e.target.value },
+                    }))
+                  }
+                  placeholder="Primary color (e.g. #D4A017)"
+                  className="w-full bg-gray-950 border border-gray-800 rounded-lg px-3 py-2 text-sm text-white outline-none focus:ring-1 focus:ring-blue-500"
+                />
+                <input
+                  value={prefsDraft.designTokens?.font || ""}
+                  onChange={(e) =>
+                    setPrefsDraft((p) => ({
+                      ...p,
+                      designTokens: { ...p.designTokens, font: e.target.value },
+                    }))
+                  }
+                  placeholder="Font (e.g. Fraunces)"
+                  className="w-full bg-gray-950 border border-gray-800 rounded-lg px-3 py-2 text-sm text-white outline-none focus:ring-1 focus:ring-blue-500"
+                />
+                <textarea
+                  value={prefsDraft.notes || ""}
+                  onChange={(e) => setPrefsDraft((p) => ({ ...p, notes: e.target.value }))}
+                  placeholder="Project notes for the agent…"
+                  rows={3}
+                  className="w-full bg-gray-950 border border-gray-800 rounded-lg px-3 py-2 text-sm text-white outline-none focus:ring-1 focus:ring-blue-500 resize-y"
+                />
+              </div>
+
+              <button onClick={saveProjectPrefs} className="w-full bg-white text-black font-semibold py-3 rounded-xl hover:bg-gray-200 transition-all active:scale-[0.98] hover:shadow-lg">Save & Close</button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {isCheckpointOpen && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4 animate-in fade-in duration-300">
+          <div className="bg-gray-900 border border-gray-800 p-6 rounded-2xl w-full max-w-md shadow-[0_20px_60px_-15px_rgba(0,0,0,0.5)] relative max-h-[90vh] overflow-y-auto">
+            <button onClick={() => setIsCheckpointOpen(false)} className="absolute top-4 right-4 text-gray-500 hover:text-white transition-colors">
+              <X className="w-5 h-5" />
+            </button>
+            <h2 className="text-xl font-bold text-white mb-1">Checkpoints</h2>
+            <p className="text-sm text-gray-400 mb-4">Named file restores — chat history is kept (unlike Rewind).</p>
+            <div className="flex gap-2 mb-4">
+              <input
+                value={checkpointName}
+                onChange={(e) => setCheckpointName(e.target.value)}
+                placeholder="Name (optional)"
+                className="flex-1 bg-gray-950 border border-gray-800 rounded-xl px-3 py-2 text-sm text-white outline-none focus:ring-1 focus:ring-blue-500"
+              />
+              <button
+                type="button"
+                onClick={() => void saveNamedCheckpoint()}
+                disabled={!files}
+                className="rounded-xl bg-white px-4 py-2 text-sm font-semibold text-black disabled:opacity-40"
+              >
+                Save
+              </button>
+            </div>
+            <ul className="space-y-2">
+              {normalizeCheckpoints(
+                history.find((h) => h.id === currentChatId)?.checkpoints
+              ).map((cp) => (
+                <li
+                  key={cp.id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-gray-800 bg-gray-950/50 px-3 py-2"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm text-white">{cp.name}</p>
+                    <p className="text-[11px] text-gray-500">
+                      {new Date(cp.createdAt).toLocaleString()} · {Object.keys(cp.files).length} files
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void restoreNamedCheckpoint(cp)}
+                    className="shrink-0 rounded-lg border border-gray-700 px-2.5 py-1 text-xs text-gray-200 hover:border-blue-500 hover:text-white"
+                  >
+                    Restore
+                  </button>
+                </li>
+              ))}
+              {normalizeCheckpoints(
+                history.find((h) => h.id === currentChatId)?.checkpoints
+              ).length === 0 && (
+                <li className="text-sm text-gray-500 py-4 text-center">No checkpoints yet.</li>
+              )}
+            </ul>
           </div>
         </div>
       )}
@@ -4455,6 +4832,7 @@ function HomeContent() {
               <div className={`relative z-[1] w-full flex-shrink-0 ${isEmptyHome ? "max-w-2xl mx-auto px-6 pt-2 pb-8 bg-transparent" : "px-3 pt-2 pb-3 bg-[var(--spark-bg-panel)]"}`}>
                 {!isEmptyHome && files && (
                   <div className="mb-2 flex items-center justify-between gap-2 px-0.5">
+                    <div className="flex items-center gap-1">
                     <div className="relative" ref={chatFilesMenuRef}>
                       <button
                         type="button"
@@ -4472,6 +4850,18 @@ function HomeContent() {
                         <ChevronDown className={`w-3 h-3 transition-transform ${chatFilesMenuOpen ? "rotate-180" : ""}`} />
                       </button>
                       {chatFilesMenuOpen && renderFilesMenu(availableFiles, "above")}
+                    </div>
+                    {!isReadOnly && (
+                      <button
+                        type="button"
+                        onClick={() => setIsCheckpointOpen(true)}
+                        className="inline-flex items-center gap-1.5 px-2 h-6 rounded-md text-[11px] font-medium text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] hover:bg-white/[0.06]"
+                        title="Named checkpoints (keeps chat history)"
+                      >
+                        <Pin className="w-3.5 h-3.5" />
+                        Checkpoints
+                      </button>
+                    )}
                     </div>
                     <div className="flex items-center gap-1">
                       {(loading || isUpdating || isStreaming) && (
@@ -5012,20 +5402,37 @@ function HomeContent() {
                 )}
 
                 {isEmptyHome && (
-                  <div className="spark-anim-rise flex flex-wrap items-center justify-center gap-x-5 gap-y-2 mt-5" style={{ animationDelay: "0.28s" }}>
-                    {SUGGESTIONS.map((item) => (
-                      <button
-                        key={item.text}
-                        type="button"
-                        onClick={() => {
-                          setInputPrompt("");
-                          handleGenerate({ overridePrompt: `Build a ${item.text}`, forceCreate: true, skipWarning: true });
-                        }}
-                        className="spark-starter spark-mono text-[12px] pb-0.5"
-                      >
-                        {item.text}
-                      </button>
-                    ))}
+                  <div className="spark-anim-rise flex flex-col items-center gap-3 mt-5" style={{ animationDelay: "0.28s" }}>
+                    <p className="spark-mono text-[11px] text-[var(--spark-text-faint)] tracking-wide">
+                      Instant starters · no database
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
+                      {STARTER_CHIPS.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => applyStarter(item.id)}
+                          title={item.description}
+                          className="spark-starter spark-mono text-[12px] pb-0.5"
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInputPrompt("");
+                        handleGenerate({
+                          overridePrompt: "Build a polished SaaS marketing landing page",
+                          forceCreate: true,
+                          skipWarning: true,
+                        });
+                      }}
+                      className="spark-mono text-[11px] text-[var(--spark-text-muted)] hover:text-[var(--spark-text)] underline-offset-2 hover:underline"
+                    >
+                      Or ask AI to build from scratch…
+                    </button>
                   </div>
                 )}
               </div>
@@ -5389,7 +5796,8 @@ function HomeContent() {
                       >
                       {!activeProfile.webcontainer && files ? (
                         activeProfile.previewKind === "static" &&
-                        (files["/index.html"] || files["index.html"]) ? (
+                        (files["/index.html"] || files["index.html"]) &&
+                        runtimeBridge.status !== "connected" ? (
                           <iframe
                             title="Spark Static Preview"
                             className="absolute inset-0 w-full h-full border-none bg-white"
@@ -5397,17 +5805,24 @@ function HomeContent() {
                             srcDoc={files["/index.html"] || files["index.html"]}
                           />
                         ) : (
-                        <div className="absolute inset-0 flex flex-col items-center justify-center p-8 text-center gap-3 bg-[#0B0D11]">
-                          <p className="text-sm text-gray-300 font-semibold">
-                            Preview not available for {activeProfile.label}
-                          </p>
-                          <p className="text-xs text-gray-500 max-w-md whitespace-pre-wrap text-left">
-                            {formatRunGuidance(activeProfile)}
-                          </p>
-                          <p className="text-[11px] text-gray-600">
-                            Open the Code tab to edit files, or run the commands above locally.
-                          </p>
-                        </div>
+                        <NonWcPreviewPanel
+                          profile={activeProfile}
+                          files={files}
+                          bridge={runtimeBridge}
+                          onBridgeChange={setRuntimeBridge}
+                          onDownloadZip={() => void handleDownloadZip()}
+                          onOpenStackBlitz={() => void handleOpenStackBlitz()}
+                          onOpenCodesandbox={() => {
+                            void openInCodesandbox(files).catch((e) =>
+                              setError(
+                                e instanceof Error
+                                  ? e.message
+                                  : "Codesandbox open failed — try Download ZIP"
+                              )
+                            );
+                          }}
+                          canOpenStackBlitz={projectHasPackageJson(files)}
+                        />
                         )
                       ) : previewUrl ? (
                         <iframe
