@@ -8,7 +8,10 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:ci": "vitest run",
+    "smoke:phase1112": "node scripts/smoke-phase1112.mjs",
+    "smoke:deep": "node scripts/deep-test.mjs"
   },
   "dependencies": {
     "@clerk/nextjs": "^7.0.1",
