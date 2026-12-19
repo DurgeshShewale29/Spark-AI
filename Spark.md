@@ -4,7 +4,7 @@ Living document: **what we use, for what, and why not the alternatives.**
 Update this file whenever a phase ships or a major stack choice changes.  
 Roadmap checklists live in `plan.md` (local); this file is the **why** companion for the whole product.
 
-**Last updated:** 2026-12-20 (Phases **1–16** Done; Cursor Project Rules in `.cursor/rules/` (26 domain `.mdc`); Bugbot in `.cursor/BUGBOT.md`)
+**Last updated:** 2026-12-20 (Phases **1–17** — Phase 17 production JS polish; rules in `.cursor/rules/`; Bugbot in `.cursor/BUGBOT.md`)
 
 ---
 
@@ -211,11 +211,14 @@ Prompt + mode → Router → Planner (plot)
 
 Enable Bugbot for this repo: connect GitHub in [Integrations](https://cursor.com/dashboard/integrations), then turn the repo on under [Automations → Bugbot](https://cursor.com/dashboard/automations). Manual trigger on a PR: comment `bugbot run` or `cursor review`.
 
-### Upcoming (candidates)
+### Upcoming (priority queue)
 
-| Phase | Intent | Notes |
-|-------|--------|-------|
-| — | — | Roadmap phases 1–16 complete |
+| Priority | Phase | Intent |
+|----------|-------|--------|
+| ✓ | **17** Production JS polish | Ship checklist UI + generate nudge + E2E + README |
+| 1 | **18** Domain starters | More vertical scaffolds, still minimal |
+| 2 | **19** Non-JS bridge UX | Clearer local runtime connect |
+| 3 | **20** Remote runtime spike | Research only until promoted |
 
 ---
 

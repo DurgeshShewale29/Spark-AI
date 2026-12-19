@@ -36,6 +36,16 @@ test.describe("guest → Landing starter", () => {
     await expect(
       page.getByRole("button", { name: "Checkpoints" })
     ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Ship" })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Preview", exact: true })
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "Ship" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Ship checklist" })
+    ).toBeVisible();
+    await expect(page.getByText(/Status:/i)).toBeVisible();
 
     // Minimal starters must not force DB / API scaffolding
     await expect(page.getByRole("button", { name: "db.ts" })).toHaveCount(0);

@@ -278,13 +278,36 @@ export async function POST(req: Request) {
       /* optional */
     }
 
+    // Phase 17 — ship/production intent → advisory checklist (no forced DB)
+    let productionChecklistText = "";
+    try {
+      const {
+        isShipProductionIntent,
+        buildProductionChecklist,
+        formatProductionChecklistBlock,
+      } = await import("@/lib/productionChecklist");
+      if (isShipProductionIntent(latestForProfile)) {
+        productionChecklistText = formatProductionChecklistBlock(
+          buildProductionChecklist(
+            currentFiles && typeof currentFiles === "object"
+              ? (currentFiles as Record<string, string>)
+              : null
+          )
+        );
+      }
+    } catch {
+      /* optional */
+    }
+
     const systemPromptBase =
       buildSystemPromptBase(
         frameworkId,
         globalRulesText,
         taggedFiles,
         resolvedProfile
-      ) + projectMemoryText;
+      ) +
+      projectMemoryText +
+      productionChecklistText;
 
     let conversationTranscript = "";
     if (messages && Array.isArray(messages)) {

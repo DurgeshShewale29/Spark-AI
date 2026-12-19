@@ -271,14 +271,29 @@ Never commit `.env` — it is gitignored.
 | `npm run build` | Production build |
 | `npm start` | Serve production build |
 | `npm test` | Vitest unit tests |
+| `npm run test:e2e` | Playwright guest → starter → Ship/Preview |
 | `npm run lint` | ESLint |
+| `npm run bridge` | Local runtime bridge for non-JS preview |
 
-Additional smoke scripts under `scripts/`:
+Additional smoke scripts under `scripts/` (`smoke:phase1112`, `smoke:phase1316`, `smoke:deep`, …).
 
-- `smoke-phase12.mjs` — early phase checks  
-- `smoke-phase34.mjs` — later agent-phase checks  
-- `smoke-generate.mjs` — generate stream smoke  
-- `deep-test.mjs` — broader API checks  
+---
+
+## Production deploy
+
+### Hosting Spark itself (this Next.js app)
+
+1. Set production env from [`.env.example`](./.env.example) (Clerk, `MONGODB_URI`, AI keys, optional Pusher).
+2. `npm run build` then `npm start`, or deploy to **Vercel** with the same env vars.
+3. Ensure Mongo Atlas network access allows your host; signed-in users see a cloud banner if Mongo is unreachable.
+
+### Shipping a *user* app built inside Spark
+
+1. Prefer **JS presets** (Next/React/Vite/…) for in-browser preview via WebContainer.
+2. Open **Ship** in the IDE toolbar — advisory checklist (build script, env hygiene, secrets).
+3. Fix fails/warns, then **Export** (GitHub) or **Download ZIP** / StackBlitz / Codesandbox (non-JS: also **bridge**).
+4. Run the exported app’s own `build` / host docs — Spark does not claim one-click prod deploy for every stack.
+5. Chat “prepare for production” injects the same checklist into the agent (without inventing a database).
 
 ---
 
