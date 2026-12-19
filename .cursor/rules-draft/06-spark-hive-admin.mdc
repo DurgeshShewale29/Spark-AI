@@ -1,0 +1,24 @@
+---
+description: Hive Mind rules API, sanitize, admin UI
+globs: src/app/api/rules/**/*,src/app/api/admin/**/*,src/app/admin/**/*,src/models/GlobalRule.ts,src/lib/sanitizeHiveRule.ts,src/lib/requireAdmin.ts
+alwaysApply: false
+---
+
+# Spark — Hive Mind & admin
+
+## Reality
+
+Hive is a **CRUD rule list + filtered prompt injection** (suggestion vs strict).  
+`embedding: []` is not RAG — do not claim vectors/neural search in admin UI.
+
+## Writes
+
+- Sanitize length/injection (`sanitizeHiveRule`).
+- Forceful MUST language → suggestion unless intentionally strict.
+- `<NEW_RULE>` from generate must not auto-persist without user Accept in the IDE.
+
+## Admin
+
+- Gate with `requireAdmin` / admin auth routes.
+- Prefer project-directive over noisy auto-learned; cap injection.
+- Timeline should show `[Agent: Rules] applied …` when rules influence a run.

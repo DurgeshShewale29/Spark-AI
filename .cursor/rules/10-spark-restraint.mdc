@@ -1,0 +1,23 @@
+---
+description: Restraint flags — needsDatabase/needsApi, strip unsolicited backend
+globs: src/lib/agents/restraint.ts,src/lib/sanitizeFiles.ts
+alwaysApply: false
+---
+
+# Spark — restraint
+
+## Flags
+
+Planner sets `needsDatabase` / `needsApi` (default **false** for UI-only).
+
+## Deterministic strip
+
+Sanitize / post-process must strip unsolicited `/lib/db.ts` and API routes when flags are false.
+
+## Enhance
+
+Enhance API must keep scope minimal — do not invent backend by default (`/api/enhance`).
+
+## Deps
+
+Missing-package detection → prompt Install click (not always zero-click auto-npm).

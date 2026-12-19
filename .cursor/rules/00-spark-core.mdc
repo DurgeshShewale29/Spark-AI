@@ -1,0 +1,35 @@
+---
+description: Spark AI core — product boundaries, stack truth, naming (always)
+alwaysApply: true
+---
+
+# Spark AI — core
+
+Browser IDE shell: chat + Monaco + terminal + preview. Prompts → multi-agent pipeline → project files.
+
+## Is / is not
+
+- **Is:** Closed-loop agent IDE (Fix/Debug, modes, any-stack, local bridge for non-JS).
+- **Is not:** Desktop IDE; cloud Agent SDK / MCP host; peer-IDE clone.
+- Never put third-party IDE brand names in UI, prompts, or user-facing docs.
+
+## Stack (do not invent swaps)
+
+Next.js 16 App Router · React 19 · Tailwind · Clerk · Mongo/Mongoose · Monaco · xterm · WebContainers (JS) · Pusher · Gemini / Groq · Vitest · Playwright · Vercel.
+
+Truth: `Spark.md`. Roadmap: `plan.md` (local). PR bot: `.cursor/BUGBOT.md` ≠ in-app Reviewer.
+
+## Layers
+
+| System | Job |
+|--------|-----|
+| Bugbot | GitHub PR review of Spark repo |
+| Pipeline Reviewer | Dedupe agent XML for *user* apps |
+| Debug/Fix UI | Surgical patches from findings/errors |
+| Cursor rules (this) | How you edit Spark |
+
+## Defaults
+
+- Prefer `src/components/ide/` over growing `page.tsx`.
+- No fake capabilities (Hive “vectors”, hosted multi-lang fleet unless shipping it).
+- Never commit `.env*`, `.spark-bridge-work/`, secrets.

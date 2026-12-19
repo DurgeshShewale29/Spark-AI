@@ -1,0 +1,14 @@
+---
+description: TypeScript / module conventions for Spark
+globs: "**/*.{ts,tsx}"
+alwaysApply: false
+---
+
+# Spark — TypeScript
+
+- Prefer explicit types on public exports; avoid `any` except at intentional boundaries (LLM JSON).
+- Use path alias `@/` for `src/`.
+- Prefer `unknown` + narrow over `any` in catch / JSON parse.
+- Keep pure helpers in `src/lib/*` with colocated `*.test.ts`.
+- Do not add `useMemo`/`useCallback` by default unless the file already uses them heavily.
+- Match existing import style and naming in the touched module.

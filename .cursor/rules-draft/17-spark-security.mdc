@@ -1,0 +1,21 @@
+---
+description: Secrets, BYOK, rate limits, redaction, Hive sanitize
+globs: src/lib/secretScan.ts,src/lib/redactSecrets.ts,src/lib/sanitizeHiveRule.ts,src/lib/apiKeyManager.ts,src/lib/rateLimit.ts
+alwaysApply: false
+---
+
+# Spark — security libs (Phase 14)
+
+## BYOK / pool
+
+- Anon cannot burn server API pool without BYOK.
+- Signed-in + BYOK still rate-limited.
+
+## Scan / redact
+
+- Secret scan before share/export/ZIP; sample large files (head/tail) when needed.
+- Redact key-like strings before client-facing errors.
+
+## Rate limit
+
+- Apply on generate/enhance/copilot/history/share/export paths consistently.

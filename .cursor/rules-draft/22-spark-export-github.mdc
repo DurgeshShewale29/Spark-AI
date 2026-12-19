@@ -1,0 +1,18 @@
+---
+description: GitHub export and ZIP download gates
+globs: src/app/api/export/**/*,src/lib/exportZip.ts,src/lib/openExternalSandbox.ts
+alwaysApply: false
+---
+
+# Spark — export
+
+## GitHub (`/api/export/github`)
+
+- Require auth; secret-scan files before push.
+- Never echo tokens in errors; redact aggressively.
+- Token may be stored locally in the browser — treat as sensitive in UI copy.
+
+## ZIP / external sandboxes
+
+- ZIP: secret-scan gated (`exportZip`).
+- StackBlitz / Codesandbox: open helpers in `openExternalSandbox.ts`; need coherent file maps.

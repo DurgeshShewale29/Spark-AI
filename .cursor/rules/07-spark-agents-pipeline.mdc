@@ -1,0 +1,25 @@
+---
+description: Agent pipeline orchestration entry — router, planner, modes
+globs: src/lib/agents/pipeline.ts,src/lib/agents/router.ts,src/lib/agents/planner.ts,src/lib/agents/types.ts,src/lib/agents/index.ts,src/lib/agents/chat.ts,src/lib/agents/plotFormat.ts,src/lib/agents/thinking.ts
+alwaysApply: false
+---
+
+# Spark — agents pipeline core
+
+Flow: Router → Planner (plot) → specialists / orchestrator → Reviewer (gated) → XML.
+
+## Plot
+
+- `ArchitecturePlot` carries language/stack/runCommands/`previewKind`/`needsDatabase`/`needsApi`.
+- Plan mode streams plot + `SPARK_PLOT_JSON` only.
+- Cache via `plotCache.ts` when safe; show cache-hit progress.
+
+## Thinking
+
+- Emit `<<<SPARK_THINKING>>>` before/interleaved with file output.
+- Must not break `streamParser` / `<FILE_START>`.
+
+## Routing
+
+- Lite vs agent model tiers (`aiClient` / `resolveModelTier`).
+- Ask/conversation → cheaper; Agent/Reviewer → stronger.

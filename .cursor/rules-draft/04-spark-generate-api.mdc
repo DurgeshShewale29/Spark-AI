@@ -1,0 +1,33 @@
+---
+description: /api/generate — modes, streaming, cancel, keys, prefs
+globs: src/app/api/generate/**/*
+alwaysApply: false
+---
+
+# Spark — generate API
+
+Primary agent entry: `src/app/api/generate/route.ts` → `src/lib/agents/pipeline.ts`.
+
+## Modes
+
+Support `agentMode`: plan | agent | multitask | debug | ask | fix (and Auto routing).
+
+- **Plan / Ask:** no file mutations.
+- **Fix / Debug:** surgical path + allow-list / findings.
+- **Multitask:** parallel BE/FE (or stack) specialists.
+
+## Keys & vision
+
+- Resolve keys via `apiKeyManager`; anon → BYOK only (`allowServerPool: false`).
+- Screenshots → `preferVisionKey` (Gemini ahead of Groq).
+- Inject project prefs as PROJECT MEMORY — not Hive.
+
+## Cancel
+
+- Owned `AbortSignal` must abort Gemini/Groq and abandon in-flight waits.
+- Stream `cancel()` must free server work.
+
+## Output
+
+- Progress lines `[Agent: …]`; thinking via `<<<SPARK_THINKING>>>`.
+- Files via `<FILE_START>` protocol; never break the stream parser.

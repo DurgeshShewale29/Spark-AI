@@ -1,0 +1,23 @@
+---
+description: Tool orchestrator, repair scope, Fix/Debug surgical path
+globs: src/lib/agents/orchestrator.ts,src/lib/agents/tools.ts,src/lib/agents/repairScope.ts,src/lib/agents/debugFindings.ts,src/lib/agents/reviewer.ts,src/lib/agents/reviewerGate.ts
+alwaysApply: false
+---
+
+# Spark — orchestrator & repair
+
+## Tools
+
+`list_files`, `read_file`, `apply_patch`, `update_plot`, `get_runtime_errors`, `search_code`.
+
+## Fix / Debug
+
+- Hard path allow-list; do not regenerate the whole app.
+- Debug: findings parser + checklist (fixed / skipped / needs-info).
+- Chat “fix all bugs” pulls latest review from history.
+- Mid-turn replan after verify fails (`update_plot` + runtime errors).
+
+## Reviewer
+
+- Skip on tiny UI-only diffs (`reviewerGate`).
+- Must not reintroduce unsolicited `db.ts` / API routes “for completeness”.

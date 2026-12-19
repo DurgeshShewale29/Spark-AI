@@ -4,7 +4,7 @@ Living document: **what we use, for what, and why not the alternatives.**
 Update this file whenever a phase ships or a major stack choice changes.  
 Roadmap checklists live in `plan.md` (local); this file is the **why** companion for the whole product.
 
-**Last updated:** 2026-12-19 (Phases **1–16** Done; Phase 11 Playwright guest→starter E2E; **Bugbot** rules in `.cursor/BUGBOT.md`)
+**Last updated:** 2026-12-20 (Phases **1–16** Done; Cursor Project Rules in `.cursor/rules/` (26 domain `.mdc`); Bugbot in `.cursor/BUGBOT.md`)
 
 ---
 
@@ -239,6 +239,7 @@ src/app/admin/                Hive admin UI
 src/lib/agents/               Pipeline, tools, orchestrator, specialists
 .github/workflows/ci.yml      Lint + vitest + build
 .cursor/BUGBOT.md             Bugbot PR-review rules (not editor *.mdc rules)
+.cursor/rules/*.mdc           Cursor Project Rules (domain guidance for editing Spark)
 src/lib/codebaseRag.ts        Phase 8 RAG
 src/lib/terminalErrors.ts     Phase 1 compile capture
 src/lib/projectProfile.ts     Stack profiles

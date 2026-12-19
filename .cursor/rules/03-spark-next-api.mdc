@@ -1,0 +1,22 @@
+---
+description: Shared conventions for all Spark API route handlers
+globs: src/app/api/**/route.ts
+alwaysApply: false
+---
+
+# Spark — API routes (shared)
+
+Routes live under `src/app/api/*/route.ts` (generate, enhance, copilot, history, rules, share, export, pusher, health, admin, ping).
+
+## Shared requirements
+
+- Auth where expensive or mutating; rate-limit abuse-prone paths (`rateLimit.ts`).
+- Never trust client `userId` for ownership.
+- Redact secrets in error responses (`redactSecrets`).
+- Keep handlers thin: validate → authorize → lib → Response/stream.
+- Stable HTTP codes: 401 / 403 / 404 / 409 / 429 as already used by the client.
+
+## Do not
+
+- Log raw keys, Clerk secrets, Mongo URIs, Pusher secrets.
+- Expand CORS casually; browser app is same-origin for most calls.

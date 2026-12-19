@@ -1,0 +1,22 @@
+---
+description: Mongoose models and Mongo connection
+globs: src/models/**/*,src/lib/db.ts,src/lib/mongoErrors.ts,src/app/api/health/**/*
+alwaysApply: false
+---
+
+# Spark — models & Mongo
+
+## Models
+
+- `ChatHistory` — messages, files, prefs, checkpoints, revision, share ACL.
+- `GlobalRule` — Hive rules (filter-based; embedding unused).
+- `Project`, `AdminUser` as needed.
+
+## Connection
+
+- Lazy `MONGODB_URI` check — health import-safe (`/api/health/mongo`).
+- Clear guest vs signed-in cloud failure UX; do not pretend sync works offline for signed-in without banner.
+
+## Schema changes
+
+- Stay legacy-safe for `revision` and optional fields; migrate gently.

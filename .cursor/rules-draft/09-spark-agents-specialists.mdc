@@ -1,0 +1,27 @@
+---
+description: Backend / Frontend / stack implementer specialists
+globs: src/lib/agents/backend.ts,src/lib/agents/frontend.ts,src/lib/agents/stackImplementer.ts,src/lib/agents/stackPaths.ts,src/lib/agents/prompts.ts,src/lib/agents/ai.ts
+alwaysApply: false
+---
+
+# Spark — specialists & prompts
+
+## When Backend runs
+
+Only if `needsApi || needsDatabase` (or user explicitly asked).  
+Never emit `/lib/db.ts` for landing/counter/UI-only demos.
+
+## WC vs non-WC
+
+- WebContainer stacks: existing BE/FE specialists + path hints.
+- Non-WC greenfield: **stack-aware implementer** — not Next BE/FE prompts.
+
+## Prompts (`prompts.ts`)
+
+- Soften create-mode copy that forces DB.
+- Keep restraint language consistent with Phase 7.
+- No peer-IDE brand names inside prompt strings.
+
+## Provider glue (`ai.ts`)
+
+- Flatten multimodal parts; Groq gets text placeholders + degrade notice for images.

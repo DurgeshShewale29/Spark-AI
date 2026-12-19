@@ -1,0 +1,26 @@
+---
+description: Vitest, Playwright E2E, smoke scripts, CI
+globs: "**/*.{test,spec}.ts,e2e/**/*,scripts/smoke*.mjs,scripts/deep-test.mjs,playwright.config.ts,vitest.config.ts,.github/workflows/**/*"
+alwaysApply: false
+---
+
+# Spark — testing & CI
+
+## Unit
+
+- `npm run test` / `test:ci` (Vitest). Prefer pure helpers; no live LLM in unit tests.
+
+## E2E
+
+- `npm run test:e2e` — guest → Landing starter → file tree.
+- Wait for **Continue as Guest** before starters (overlay intercepts clicks).
+- Local may use system Edge/Chrome; CI installs Chromium.
+
+## Smokes
+
+- `smoke:phase1112`, `smoke:phase1316`, `smoke:deep`, plus older phase smokes.
+- CI: lint → unit → smokes → build → Playwright job.
+
+## When changing behavior
+
+Add/adjust a unit or smoke covering the regression you care about.

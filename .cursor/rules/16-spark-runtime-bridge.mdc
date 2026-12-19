@@ -1,0 +1,22 @@
+---
+description: Local runtime bridge, ZIP/StackBlitz/Codesandbox fallbacks
+globs: src/lib/runtimeBridge.ts,src/lib/exportZip.ts,src/lib/openExternalSandbox.ts,src/components/ide/NonWcPreviewPanel.tsx,scripts/spark-bridge.mjs
+alwaysApply: false
+---
+
+# Spark — remote / local runtimes (Phase 15 / 6C)
+
+## Bridge
+
+- Server: `npm run bridge` → `scripts/spark-bridge.mjs` (default `http://127.0.0.1:8765`).
+- Client: `probeRuntimeBridge` + `pushFilesToBridge`; workdir `.spark-bridge-work/` (gitignored).
+- Optional `SPARK_BRIDGE_PREVIEW` for live iframe URL.
+
+## NonWcPreviewPanel
+
+- Connect bridge / paste preview URL / Download ZIP / StackBlitz / Codesandbox.
+- StackBlitz needs `package.json`; otherwise hide or disable that button.
+
+## ZIP
+
+- `buildProjectZip` is secret-scan gated — block when secrets found.

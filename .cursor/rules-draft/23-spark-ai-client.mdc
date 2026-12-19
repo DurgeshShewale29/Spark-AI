@@ -1,0 +1,22 @@
+---
+description: Shared LLM client — Gemini/Groq tiers, abort, fallbacks
+globs: src/lib/aiClient.ts,src/lib/apiKeyManager.ts
+alwaysApply: false
+---
+
+# Spark — AI client & keys
+
+## Providers
+
+- Gemini (`AIza…`) primary; Groq (`gsk_…`) OpenAI-compatible fallback.
+- Model tiers: lite for Ask/conversation; agent for Agent/Reviewer.
+
+## Keys
+
+- `apiKeyManager` resolves user BYOK vs server pool.
+- Anon: `allowServerPool: false`.
+- Prefer Gemini when vision images are present.
+
+## Cancel
+
+- Pass `AbortSignal` through all provider requests; honor generate stream cancel.

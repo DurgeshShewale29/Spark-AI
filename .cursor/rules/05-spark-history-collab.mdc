@@ -1,0 +1,25 @@
+---
+description: Chat history, share, invite, Pusher presence
+globs: src/app/api/history/**/*,src/app/api/share/**/*,src/app/api/pusher/**/*,src/lib/historyRevision.ts,src/lib/pusher.ts,src/models/ChatHistory.ts
+alwaysApply: false
+---
+
+# Spark — history & collab
+
+## History save/load/delete
+
+- Optimistic `revision`; return **409** on stale; client adopts remote.
+- Whitelist save fields — no client ownership steals.
+- Editors may save shared project **content**; owner retained.
+- Per-chat + offline backups when cloud is down.
+
+## Share / invite
+
+- Owner-only ACL toggles (`isShared`, collaborators).
+- Secret-scan project files before enabling public share.
+- Public GET `/api/share/[id]` stays rate-limited; 404 for missing.
+
+## Pusher
+
+- Singleton client; connection state; presence `presence-project-*`.
+- Auth via `/api/pusher/auth` — do not leave open channels.
