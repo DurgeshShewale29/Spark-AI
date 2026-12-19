@@ -4,7 +4,7 @@ Living document: **what we use, for what, and why not the alternatives.**
 Update this file whenever a phase ships or a major stack choice changes.  
 Roadmap checklists live in `plan.md` (local); this file is the **why** companion for the whole product.
 
-**Last updated:** 2026-12-18 (Phases **1–16** Done & verified — BE `smoke:phase1316` + UI recheck; **6C** via local runtime bridge; **Bugbot** rules in `.cursor/BUGBOT.md`)
+**Last updated:** 2026-12-19 (Phases **1–16** Done; Phase 11 Playwright guest→starter E2E; **Bugbot** rules in `.cursor/BUGBOT.md`)
 
 ---
 
@@ -178,8 +178,9 @@ Prompt + mode → Router → Planner (plot)
 |--|--|
 | **Normalizers** | `normalizeRouterResult` / `normalizePlannerPlot` unit-tested without LLM |
 | **Stream parser** | Truncated `FILE_START`, incomplete markers covered |
-| **CI** | `.github/workflows/ci.yml` — lint + `test:ci` + build |
-| **Smoke** | `npm run smoke:phase1112` / `smoke:deep` (live server) |
+| **CI** | `.github/workflows/ci.yml` — lint + `test:ci` + smokes + build + Playwright E2E |
+| **Smoke** | `smoke:phase1112` / `smoke:phase1316` / `smoke:deep` |
+| **E2E** | `npm run test:e2e` — guest → Landing starter → file tree (`e2e/guest-starter.spec.ts`) |
 
 ### 4.9 Phase 12 — IDE UX
 
@@ -243,6 +244,8 @@ src/lib/terminalErrors.ts     Phase 1 compile capture
 src/lib/projectProfile.ts     Stack profiles
 src/models/                   Mongo schemas (ChatHistory, GlobalRule, …)
 scripts/smoke-*.mjs           Manual smokes (restraint, RAG, phase1316, …)
+e2e/                          Playwright guest → starter E2E
+playwright.config.ts          E2E config (system Edge/Chrome locally; Chromium in CI)
 plan.md                       Phase checklists (gitignored locally)
 Spark.md                      This decision log (keep in git)
 ```
