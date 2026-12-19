@@ -35,9 +35,46 @@ jobs:
       - name: Phase 11–12 smoke suites
         run: npm run smoke:phase1112
 
+      - name: Phase 13–16 smoke suites
+        run: npm run smoke:phase1316
+
       - name: Production build
         run: npm run build
         env:
           NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_test_ci_placeholder
           CLERK_SECRET_KEY: sk_test_ci_placeholder
           MONGODB_URI: mongodb://127.0.0.1:27017/spark_ci
+
+  e2e:
+    name: Playwright guest → starter
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: E2E
+        run: npm run test:e2e
+        env:
+          CI: "true"
+          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_test_ci_placeholder
+          CLERK_SECRET_KEY: sk_test_ci_placeholder
+          MONGODB_URI: mongodb://127.0.0.1:27017/spark_e2e
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
