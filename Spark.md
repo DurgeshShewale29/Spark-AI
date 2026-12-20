@@ -4,7 +4,7 @@ Living document: **what we use, for what, and why not the alternatives.**
 Update this file whenever a phase ships or a major stack choice changes.  
 Roadmap checklists live in `plan.md` (local); this file is the **why** companion for the whole product.
 
-**Last updated:** 2026-12-20 (Phases **1–17** — Phase 17 production JS polish; rules in `.cursor/rules/`; Bugbot in `.cursor/BUGBOT.md`)
+**Last updated:** 2026-12-20 (Phases **1–20** — remote-runtime spike recommends bridge, not fleet)
 
 ---
 
@@ -89,7 +89,7 @@ Prompt + mode → Router → Planner (plot)
 | **Used for** | Live Next/Vite/etc. preview in the browser |
 | **Why** | No server to provision; real `npm` + Node |
 | **Why not only iframe HTML** | Can’t run a real Next/Vite app |
-| **Why not remote VM for everything** | Cost/latency; Phase **15** when non-JS must *run* |
+| **Why not remote VM for everything** | Cost/latency/abuse; Phase **15/19** bridge; Phase **20** spike keeps fleet out of scope |
 
 ### 4.2 File protocol — `<FILE_START>` XML
 
@@ -153,6 +153,10 @@ Prompt + mode → Router → Planner (plot)
 | **14** Security & abuse | Done | Rate limits + auth; secret scan share/export; Hive sanitize; redactSecrets | Open generate/export; raw key echo |
 | **15** Remote runtimes (+6C) | Done | `spark-bridge` + NonWcPreviewPanel; ZIP / StackBlitz / Codesandbox | Guidance-only non-JS preview |
 | **16** Vision & media | Done | Gemini design extraction; Groq degrade notice; preferVisionKey | Partial image attach only |
+| **17** Production JS polish | Done | Ship checklist + generate nudge + README + E2E | Fake “production ready” without checks |
+| **18** Domain starters | Done | SaaS marketing + storefront shells; shared `viteReactBase` | Forced auth/DB/payments in starters |
+| **19** Non-JS bridge UX | Done | First-run steps, status/sync feedback, `npm run bridge` docs | Opaque connect errors; node-script-only copy |
+| **20** Remote runtime spike | Done (notes) | `docs/spikes/remote-runtime.md` — keep bridge; no hosted fleet | Always-on multi-lang VM fleet (cost/ops/abuse) |
 
 ### 4.6 Phase 9 — cost / cancel
 
@@ -196,7 +200,7 @@ Prompt + mode → Router → Planner (plot)
 
 | | |
 |--|--|
-| **Starters** | `src/lib/starters` — landing / dashboard / CRUD as react-vite packs; instant apply, no LLM, no `/lib/db.ts` |
+| **Starters** | `src/lib/starters` — landing / dashboard / CRUD / saas / storefront; instant apply, no LLM, no `/lib/db.ts` |
 | **Checkpoints** | Named `files` snapshots on `ChatHistory`; restore keeps messages (Rewind still truncates) |
 | **Prefs** | `noDbUnlessAsked`, design tokens, notes — injected as PROJECT MEMORY in generate; never Hive |
 
@@ -216,9 +220,9 @@ Enable Bugbot for this repo: connect GitHub in [Integrations](https://cursor.com
 | Priority | Phase | Intent |
 |----------|-------|--------|
 | ✓ | **17** Production JS polish | Ship checklist UI + generate nudge + E2E + README |
-| 1 | **18** Domain starters | More vertical scaffolds, still minimal |
-| 2 | **19** Non-JS bridge UX | Clearer local runtime connect |
-| 3 | **20** Remote runtime spike | Research only until promoted |
+| ✓ | **18** Domain starters | SaaS marketing + storefront shells (local state only) |
+| ✓ | **19** Non-JS bridge UX | First-run bridge steps + sync feedback + README |
+| ✓ | **20** Remote runtime spike | Research only — **no fleet**; promote criteria in spike doc |
 
 ---
 
@@ -228,7 +232,7 @@ Enable Bugbot for this repo: connect GitHub in [Integrations](https://cursor.com
 src/app/page.tsx              IDE shell (chat, WC boot, Fix/Hive/dep UI)
 src/components/ide/           FileExplorer, PatchReviewModal, GoToFileModal
 src/lib/patchReview.ts        Diff-before-apply patch set helpers
-src/lib/starters/             Phase 13 instant templates (no forced DB)
+src/lib/starters/             Instant templates (landing/dashboard/CRUD/saas/storefront; no forced DB)
 src/lib/projectMemory.ts      Phase 13 prefs + checkpoint helpers
 src/lib/secretScan.ts         Phase 14 share/export secret gate
 src/lib/sanitizeHiveRule.ts   Phase 14 Hive rule sanitize
@@ -286,5 +290,6 @@ When you finish a phase or change a stack choice:
 |-----|------|
 | `README.md` | User/dev onboarding, flow diagrams |
 | `plan.md` | Phase exit criteria (local planning) |
+| `docs/spikes/remote-runtime.md` | Phase 20 — hosted fleet vs bridge (research) |
 | `SECURITY.md` | Security policy |
 | `Spark.md` | **This file** — architecture & decision log |
