@@ -4,17 +4,20 @@ globs: src/lib/runtimeBridge.ts,src/lib/exportZip.ts,src/lib/openExternalSandbox
 alwaysApply: false
 ---
 
-# Spark — remote / local runtimes (Phase 15 / 6C)
+# Spark — remote / local runtimes (Phase 15 / 19)
 
 ## Bridge
 
 - Server: `npm run bridge` → `scripts/spark-bridge.mjs` (default `http://127.0.0.1:8765`).
 - Client: `probeRuntimeBridge` + `pushFilesToBridge`; workdir `.spark-bridge-work/` (gitignored).
 - Optional `SPARK_BRIDGE_PREVIEW` for live iframe URL.
+- UX copy: prefer `BRIDGE_START_COMMAND` (`npm run bridge`), not raw `node scripts/…`.
 
 ## NonWcPreviewPanel
 
-- Connect bridge / paste preview URL / Download ZIP / StackBlitz / Codesandbox.
+- First-run steps → Connect (probe + sync) → status / sync feedback → paste URL if needed.
+- Live toolbar: Sync + Disconnect; waiting-preview state when connected without URL.
+- Fallbacks: Download ZIP / StackBlitz / Codesandbox.
 - StackBlitz needs `package.json`; otherwise hide or disable that button.
 
 ## ZIP

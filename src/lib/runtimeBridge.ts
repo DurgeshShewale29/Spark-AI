@@ -1,4 +1,4 @@
-/** Phase 15 — user-connected local/runtime bridge (not a hosted language fleet). */
+/** Phase 15 / 19 — user-connected local/runtime bridge (not a hosted language fleet). */
 
 export type RuntimeBridgeStatus =
   | "disconnected"
@@ -12,9 +12,32 @@ export type RuntimeBridgeSession = {
   previewUrl: string | null;
   message?: string;
   lastCheckedAt?: number;
+  /** Last successful file sync count (UI feedback). */
+  lastSyncFileCount?: number;
 };
 
 export const DEFAULT_BRIDGE_URL = "http://127.0.0.1:8765";
+
+/** Canonical start command shown in IDE + docs (package.json script). */
+export const BRIDGE_START_COMMAND = "npm run bridge";
+
+/** Optional preview env for the bridge process. */
+export const BRIDGE_PREVIEW_ENV_HINT =
+  "SPARK_BRIDGE_PREVIEW=http://127.0.0.1:8000 npm run bridge";
+
+export function bridgeStatusLabel(status: RuntimeBridgeStatus): string {
+  switch (status) {
+    case "connecting":
+      return "Connecting…";
+    case "connected":
+      return "Connected";
+    case "error":
+      return "Connection failed";
+    case "disconnected":
+    default:
+      return "Not connected";
+  }
+}
 
 export function normalizeBridgeBaseUrl(raw: string): string {
   const trimmed = (raw || "").trim().replace(/\/$/, "");

@@ -275,7 +275,21 @@ Never commit `.env` — it is gitignored.
 | `npm run lint` | ESLint |
 | `npm run bridge` | Local runtime bridge for non-JS preview |
 
-Additional smoke scripts under `scripts/` (`smoke:phase1112`, `smoke:phase1316`, `smoke:deep`, …).
+Additional smoke scripts under `scripts/` (`smoke:phase1112`, `smoke:phase1316`, `smoke:phase1720`, `smoke:deep`, …).
+
+### Local runtime bridge (non-JS preview)
+
+WebContainer only runs JS stacks in the browser. For Python/Go/etc.:
+
+1. Keep Spark IDE open on the generated project.
+2. In a **separate terminal** at the **Spark repo root**, run `npm run bridge` (listens on `http://127.0.0.1:8765`).
+3. In Preview → **Connect** — Spark syncs files into `.spark-bridge-work/` (gitignored).
+4. In that folder, run the app’s own commands (shown in the panel).
+5. Optional live iframe: restart with  
+   `SPARK_BRIDGE_PREVIEW=http://127.0.0.1:8000 npm run bridge`  
+   or paste the local URL in the panel.
+
+Fallbacks without a bridge: **Download ZIP**, StackBlitz (needs `package.json`), or Codesandbox.
 
 ---
 

@@ -1,20 +1,20 @@
 #!/usr/bin/env node
 /**
- * Spark local runtime bridge (Phase 15 / 6C).
+ * Spark local runtime bridge (Phase 15 / 19).
  *
- * Run on the user's machine:
- *   node scripts/spark-bridge.mjs
- *   SPARK_BRIDGE_PREVIEW=http://127.0.0.1:8000 node scripts/spark-bridge.mjs
+ * Prefer from the Spark repo root:
+ *   npm run bridge
+ *   SPARK_BRIDGE_PREVIEW=http://127.0.0.1:8000 npm run bridge
+ *
+ * Equivalent: node scripts/spark-bridge.mjs
  *
  * Spark IDE connects to http://127.0.0.1:8765 — syncs files into .spark-bridge-work
- * and iframes SPARK_BRIDGE_PREVIEW (or a static server for index.html trees).
+ * and iframes SPARK_BRIDGE_PREVIEW when set.
  */
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(process.cwd(), ".spark-bridge-work");
 const PORT = Number(process.env.SPARK_BRIDGE_PORT || 8765);
 const PREVIEW =
