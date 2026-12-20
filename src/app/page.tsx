@@ -91,6 +91,7 @@ import {
   buildProductionChecklist,
   type ProductionChecklistResult,
 } from "@/lib/productionChecklist";
+import { messageFromApiFailure } from "@/lib/apiErrorMessage";
 
 interface ISpeechRecognitionEvent {
   resultIndex: number;
@@ -127,8 +128,6 @@ interface IWindow extends Window {
 }
 
 type ProjectFiles = Record<string, string>;
-
-export { convertToFileSystemTree, getFsSnapshot, applyFsDiff };
 
 type Message = {
   id?: string;
@@ -969,7 +968,6 @@ function HomeContent() {
       cancelled = true;
       clearInterval(t);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
 
   useEffect(() => {
@@ -2581,7 +2579,14 @@ function HomeContent() {
         signal: controller.signal
       });
 
-      if (!res.ok) throw new Error(await res.text() || "Failed to process request");
+      if (!res.ok) {
+        throw new Error(
+          messageFromApiFailure(
+            await res.text(),
+            "Failed to process request"
+          )
+        );
+      }
 
       if (isDebugMode) {
         setIsDebugOpen(false);
@@ -2931,10 +2936,13 @@ function HomeContent() {
           saveHistory([draft, ...history], draft);
         }
       } else {
-        const rawError = err instanceof Error ? err.message : "An unexpected error occurred";
-        const errorMessage = rawError.includes("429") || rawError.includes("Quota")
-          ? "⚠️ High Traffic Alert: The daily free-tier AI limit has been reached. Please check back tomorrow, or enter your own API Key in settings."
-          : rawError;
+        const rawError =
+          err instanceof Error ? err.message : "An unexpected error occurred";
+        const parsedError = messageFromApiFailure(rawError, rawError);
+        const errorMessage =
+          parsedError.includes("429") || parsedError.includes("Quota")
+            ? "⚠️ High Traffic Alert: The daily free-tier AI limit has been reached. Please check back tomorrow, or enter your own API Key in settings."
+            : parsedError;
 
         // Preserve streamed partial assistant output and offer Continue when useful
         const cleanedStream = streamedVisible.replace(/\s*▍\s*$/, "").trim();
@@ -4458,11 +4466,11 @@ function HomeContent() {
 
             <div className="bg-gray-950 border border-gray-800 rounded-xl p-4 mb-6">
               <p className="text-sm text-gray-300 leading-relaxed mb-3">
-                To ensure the preview environment boots correctly, please make sure your ZIP file contains a valid Node.js framework.
+                Import any stack. JS projects (with <code className="bg-gray-800 px-1 py-0.5 rounded text-gray-300">package.json</code>) can boot in-browser; Python/Go/Rust/etc. open in the editor with local bridge / ZIP run guidance.
               </p>
               <div className="flex flex-col gap-2 text-xs text-gray-400">
-                <div className="flex items-center gap-2"><Check className="w-3.5 h-3.5 text-green-500" /> <span className="font-medium text-gray-200">Recommended Frameworks:</span> Next.js, React (Vite), Vue, or Angular.</div>
-                <div className="flex items-center gap-2"><Check className="w-3.5 h-3.5 text-green-500" /> Must contain a valid <code className="bg-gray-800 px-1 py-0.5 rounded text-gray-300">package.json</code> file.</div>
+                <div className="flex items-center gap-2"><Check className="w-3.5 h-3.5 text-green-500" /> <span className="font-medium text-gray-200">In-browser preview:</span> Next.js, React (Vite), Vue, Angular, Vanilla.</div>
+                <div className="flex items-center gap-2"><Check className="w-3.5 h-3.5 text-green-500" /> <span className="font-medium text-gray-200">Other languages:</span> detected from <code className="bg-gray-800 px-1 py-0.5 rounded text-gray-300">requirements.txt</code>, <code className="bg-gray-800 px-1 py-0.5 rounded text-gray-300">go.mod</code>, <code className="bg-gray-800 px-1 py-0.5 rounded text-gray-300">Cargo.toml</code>, etc.</div>
               </div>
             </div>
 
@@ -5743,7 +5751,7 @@ function HomeContent() {
 
               {/* Editor / Preview + Terminal column */}
               <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
-                <div className="flex-1 min-h-0 relative bg-[#1e1e1e]">
+                <div className="flex-1 min-h-[140px] relative bg-[#1e1e1e]">
                   {activeView === "code" ? (
                     <div className="w-full h-full bg-[#1e1e1e] flex flex-col">
                       {openTabs.length > 0 && (
@@ -5946,19 +5954,20 @@ function HomeContent() {
                   )}
                 </div>
 
-                {/* Terminal — only under editor/preview */}
+                {/* Terminal — only under editor/preview.
+                    Cap with vh (not % of indefinite parent) so short viewports keep preview room. */}
                 <div
                   style={{
                     height: !isTerminalOpen
                       ? 35
                       : terminalMaximized
-                        ? "70%"
+                        ? "55%"
                         : terminalHeight,
                     maxHeight: !isTerminalOpen
                       ? 35
                       : terminalMaximized
-                        ? "70%"
-                        : "42%",
+                        ? "55%"
+                        : "28vh",
                   }}
                   className="border-t border-[var(--spark-border-soft)] bg-[#0B0D11] flex flex-col relative shrink-0 transition-[height] duration-200 ease-out overflow-hidden"
                 >
@@ -5972,7 +5981,19 @@ function HomeContent() {
 
                         const handleMouseMove = (moveEvent: MouseEvent) => {
                           const deltaY = startY - moveEvent.clientY;
-                          const maxAllowed = Math.floor(window.innerHeight * 0.45);
+                          // Keep ≥160px for the editor/preview pane above the terminal.
+                          const workspace = (
+                            moveEvent.target as HTMLElement | null
+                          )?.closest?.(".spark-workspace-pane") as HTMLElement | null;
+                          const workspaceH =
+                            workspace?.clientHeight || Math.floor(window.innerHeight * 0.58);
+                          const maxAllowed = Math.max(
+                            100,
+                            Math.min(
+                              Math.floor(window.innerHeight * 0.45),
+                              workspaceH - 160
+                            )
+                          );
                           setTerminalHeight(Math.max(100, Math.min(maxAllowed, startHeight + deltaY)));
                         };
 

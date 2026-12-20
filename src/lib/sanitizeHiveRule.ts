@@ -17,7 +17,7 @@ export function sanitizeHiveRule(input: {
   if (typeof input.content !== "string") {
     return { ok: false, error: "Rule content is required." };
   }
-  let content = input.content
+  const content = input.content
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
     .trim();
 

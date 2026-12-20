@@ -163,7 +163,6 @@ function AdminDashboardContent() {
       if (adminTab === 'rules') fetchRules();
       if (adminTab === 'users') fetchUsers();
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [adminTab, authStatus.isCurrentUserAdmin]);
 
   useEffect(() => {
@@ -192,7 +191,7 @@ function AdminDashboardContent() {
       } else if (!data.isSystemClaimed && initKey !== "godmode") {
         router.replace("/");
       }
-    } catch (err) {
+    } catch {
       router.replace("/");
     }
   };
@@ -267,7 +266,7 @@ function AdminDashboardContent() {
     setRules(rules.map(rule => rule._id === id ? { ...rule, isActive: !currentStatus } : rule));
     try {
       await fetch("/api/rules", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, isActive: !currentStatus }) });
-    } catch (err) {
+    } catch {
       setRules(rules.map(rule => rule._id === id ? { ...rule, isActive: currentStatus } : rule));
     }
   };
@@ -276,7 +275,7 @@ function AdminDashboardContent() {
     setRules(rules.map(rule => rule._id === id ? { ...rule, isDeleted: true } : rule));
     try {
       await fetch("/api/rules", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, isDeleted: true }) });
-    } catch (err) {
+    } catch {
       setRules(rules.map(rule => rule._id === id ? { ...rule, isDeleted: false } : rule));
     }
   };
@@ -285,7 +284,7 @@ function AdminDashboardContent() {
     setRules(rules.map(rule => rule._id === id ? { ...rule, isDeleted: false } : rule));
     try {
       await fetch("/api/rules", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id, isDeleted: false }) });
-    } catch (err) {
+    } catch {
       setRules(rules.map(rule => rule._id === id ? { ...rule, isDeleted: true } : rule));
     }
   };
@@ -373,7 +372,7 @@ function AdminDashboardContent() {
         await fetch("/api/admin/auth", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id }) });
         setAuthStatus(prev => ({ ...prev, admins: prev.admins.filter(a => a._id !== id) }));
       }
-    } catch (err) {
+    } catch {
       alert("Action failed to execute properly.");
     }
     

@@ -23,7 +23,9 @@ describe("historyRevision", () => {
     // Mirrors page.tsx saveHistory: never derive revision from a newHistory entry
     // that dropped the field (would send 0 and 409 against cloud).
     const priorHistory = [{ id: "c1", revision: 3 }];
-    const newHistoryOverwritten = [{ id: "c1" }]; // revision omitted
+    const newHistoryOverwritten: { id: string; revision?: number }[] = [
+      { id: "c1" },
+    ]; // revision omitted
     const chatToSave: { id: string; revision?: number } = { id: "c1" };
     const revision =
       typeof chatToSave.revision === "number"

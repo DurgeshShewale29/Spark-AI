@@ -97,7 +97,7 @@ export async function DELETE(req: Request) {
     await ChatHistory.findOneAndDelete({ id: projectId });
     
     return NextResponse.json({ success: true });
-  } catch (error: unknown) {
+  } catch {
     return NextResponse.json({ error: "Failed to delete project" }, { status: 500 });
   }
 }

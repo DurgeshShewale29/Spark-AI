@@ -77,7 +77,7 @@ export default function SharedProjectPage(props: { params: Promise<{ id: string 
         try {
           const json = JSON.parse(text);
           errorMessage = json.error || errorMessage;
-        } catch(e) {}
+        } catch {}
         throw new Error(errorMessage);
       }
       const data = await res.json();

@@ -18,6 +18,7 @@ const plotUi: ArchitecturePlot = {
 
 const routerFe: RouterResult = {
   scope: "frontend_only",
+  filesToModify: [],
   rationale: "ui",
 };
 
@@ -38,7 +39,7 @@ describe("shouldSkipReviewer", () => {
     const be = `<FILE_START path="/lib/db.ts">\nexport {}\n</FILE_END>`;
     const fe = `<FILE_START path="/app/page.tsx">\nx\n</FILE_END>`;
     const r = shouldSkipReviewer({
-      router: { scope: "fullstack", rationale: "x" },
+      router: { scope: "fullstack", filesToModify: [], rationale: "x" },
       plot: { ...plotUi, needsDatabase: true },
       backendGeneratedCode: be,
       frontendGeneratedCode: fe,
