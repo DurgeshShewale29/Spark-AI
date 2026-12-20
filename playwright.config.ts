@@ -40,6 +40,10 @@ export default defineConfig({
         reuseExistingServer: !process.env.CI,
         timeout: 180_000,
         // Inherit developer .env.local; CI supplies Clerk placeholders via job env.
-        env: { ...process.env },
+        env: Object.fromEntries(
+          Object.entries(process.env).filter(
+            (entry): entry is [string, string] => typeof entry[1] === "string"
+          )
+        ),
       },
 });
