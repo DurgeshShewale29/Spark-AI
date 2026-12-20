@@ -53,6 +53,19 @@ export function normalizeBridgeBaseUrl(raw: string): string {
   }
 }
 
+/** Only http(s) URLs may be iframed — blocks javascript:/data: preview URLs. */
+export function safePreviewUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const u = new URL(trimmed);
+    return u.protocol === "http:" || u.protocol === "https:" ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
 export type BridgeHealth = {
   ok: boolean;
   previewUrl?: string | null;
@@ -79,7 +92,7 @@ export async function probeRuntimeBridge(
     const data = (await res.json()) as BridgeHealth;
     return {
       ok: !!data.ok,
-      previewUrl: data.previewUrl || null,
+      previewUrl: safePreviewUrl(data.previewUrl),
       runCommands: Array.isArray(data.runCommands)
         ? data.runCommands.map(String)
         : undefined,
@@ -128,8 +141,7 @@ export async function pushFilesToBridge(
     }
     return {
       ok: true,
-      previewUrl:
-        typeof data.previewUrl === "string" ? data.previewUrl : null,
+      previewUrl: safePreviewUrl(data.previewUrl),
       message: typeof data.message === "string" ? data.message : undefined,
     };
   } catch (e) {

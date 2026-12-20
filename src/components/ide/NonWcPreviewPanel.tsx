@@ -21,6 +21,7 @@ import {
   normalizeBridgeBaseUrl,
   probeRuntimeBridge,
   pushFilesToBridge,
+  safePreviewUrl,
   type RuntimeBridgeSession,
 } from "@/lib/runtimeBridge";
 
@@ -169,15 +170,13 @@ export function NonWcPreviewPanel({
   };
 
   const useManual = () => {
-    const url = manualPreview.trim();
-    if (!url) return;
-    try {
-      new URL(url);
-    } catch {
+    if (!manualPreview.trim()) return;
+    const url = safePreviewUrl(manualPreview);
+    if (!url) {
       onBridgeChange({
         ...bridge,
         status: "error",
-        message: "Invalid preview URL",
+        message: "Invalid preview URL — use an http:// or https:// address",
       });
       return;
     }
@@ -218,13 +217,15 @@ export function NonWcPreviewPanel({
           ? "text-amber-300"
           : "text-[var(--spark-text-muted)]";
 
-  if (bridge.status === "connected" && bridge.previewUrl) {
+  const livePreviewUrl = safePreviewUrl(bridge.previewUrl);
+
+  if (bridge.status === "connected" && livePreviewUrl) {
     return (
       <div className="absolute inset-0 flex flex-col bg-[var(--spark-bg)]">
         <div className="flex flex-wrap items-center gap-2 border-b border-[var(--spark-border)] px-3 py-1.5 text-[11px] text-[var(--spark-text-muted)]">
           <Radio className="h-3.5 w-3.5 text-emerald-400" />
           <span className="text-emerald-400">Live</span>
-          <span className="truncate">via bridge · {bridge.previewUrl}</span>
+          <span className="truncate">via bridge · {livePreviewUrl}</span>
           {typeof bridge.lastSyncFileCount === "number" && (
             <span className="text-[var(--spark-text-faint)]">
               · {bridge.lastSyncFileCount} files synced
@@ -259,7 +260,7 @@ export function NonWcPreviewPanel({
         )}
         <iframe
           title="Remote runtime preview"
-          src={bridge.previewUrl}
+          src={livePreviewUrl}
           className="h-full w-full border-0 bg-white"
           sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
         />
@@ -268,7 +269,7 @@ export function NonWcPreviewPanel({
   }
 
   const connectedWaitingPreview =
-    bridge.status === "connected" && !bridge.previewUrl;
+    bridge.status === "connected" && !livePreviewUrl;
 
   return (
     <div className="absolute inset-0 overflow-y-auto bg-[var(--spark-bg)] px-6 py-8">

@@ -10,6 +10,10 @@
  *
  * Spark IDE connects to http://127.0.0.1:8765 — syncs files into .spark-bridge-work
  * and iframes SPARK_BRIDGE_PREVIEW when set.
+ *
+ * Browser requests are only accepted from localhost origins. To use a deployed
+ * Spark, allow its origin explicitly:
+ *   SPARK_BRIDGE_ORIGINS=https://your-spark.example.com npm run bridge
  */
 import http from "node:http";
 import fs from "node:fs";
@@ -19,6 +23,29 @@ const ROOT = path.resolve(process.cwd(), ".spark-bridge-work");
 const PORT = Number(process.env.SPARK_BRIDGE_PORT || 8765);
 const PREVIEW =
   process.env.SPARK_BRIDGE_PREVIEW || process.env.PREVIEW_URL || "";
+const MAX_BODY_BYTES = 25 * 1024 * 1024;
+const EXTRA_ORIGINS = new Set(
+  (process.env.SPARK_BRIDGE_ORIGINS || "")
+    .split(",")
+    .map((o) => o.trim().replace(/\/$/, ""))
+    .filter(Boolean)
+);
+
+function isAllowedOrigin(origin) {
+  if (!origin) return true;
+  if (EXTRA_ORIGINS.has(origin)) return true;
+  try {
+    const { protocol, hostname } = new URL(origin);
+    return (
+      (protocol === "http:" || protocol === "https:") &&
+      (hostname === "localhost" ||
+        hostname === "127.0.0.1" ||
+        hostname === "[::1]")
+    );
+  } catch {
+    return false;
+  }
+}
 
 let lastMeta = {
   language: "unknown",
@@ -36,24 +63,42 @@ function writeFiles(files) {
   ensureDir(ROOT);
   for (const [raw, content] of Object.entries(files || {})) {
     if (typeof content !== "string") continue;
-    const rel = String(raw).replace(/^\//, "").replace(/\.\./g, "");
+    const rel = String(raw).replace(/^[/\\]+/, "");
     if (!rel) continue;
-    const dest = path.join(ROOT, rel);
+    const dest = path.resolve(ROOT, rel);
+    if (!dest.startsWith(ROOT + path.sep)) {
+      console.warn(`[spark-bridge] skipped path outside work dir: ${raw}`);
+      continue;
+    }
     ensureDir(path.dirname(dest));
     fs.writeFileSync(dest, content, "utf8");
   }
 }
 
-function cors(res) {
-  res.setHeader("Access-Control-Allow-Origin", "*");
+function cors(req, res) {
+  const origin = req.headers.origin;
+  if (origin) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+  }
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Private-Network", "true");
 }
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
-    req.on("data", (c) => chunks.push(c));
+    let size = 0;
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > MAX_BODY_BYTES) {
+        reject(new Error("Sync payload too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
     req.on("end", () => {
       try {
         const raw = Buffer.concat(chunks).toString("utf8");
@@ -67,7 +112,16 @@ function readBody(req) {
 }
 
 const server = http.createServer(async (req, res) => {
-  cors(res);
+  const origin = req.headers.origin;
+  if (!isAllowedOrigin(origin)) {
+    console.warn(
+      `[spark-bridge] blocked origin ${origin} — add it to SPARK_BRIDGE_ORIGINS to allow`
+    );
+    res.writeHead(403, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ ok: false, message: "Origin not allowed" }));
+    return;
+  }
+  cors(req, res);
   if (req.method === "OPTIONS") {
     res.writeHead(204);
     res.end();

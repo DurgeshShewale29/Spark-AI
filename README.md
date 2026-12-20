@@ -288,6 +288,8 @@ WebContainer only runs JS stacks in the browser. For Python/Go/etc.:
 5. Optional live iframe: restart with  
    `SPARK_BRIDGE_PREVIEW=http://127.0.0.1:8000 npm run bridge`  
    or paste the local URL in the panel.
+6. The bridge only accepts browser requests from `localhost` origins. To use it from a deployed Spark, allow that origin:  
+   `SPARK_BRIDGE_ORIGINS=https://your-spark.example.com npm run bridge`
 
 Fallbacks without a bridge: **Download ZIP**, StackBlitz (needs `package.json`), or Codesandbox.
 

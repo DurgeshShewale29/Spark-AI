@@ -5,6 +5,7 @@ import {
   bridgeStatusLabel,
   isLocalPreviewUrl,
   normalizeBridgeBaseUrl,
+  safePreviewUrl,
 } from "./runtimeBridge";
 
 describe("runtimeBridge helpers", () => {
@@ -20,6 +21,20 @@ describe("runtimeBridge helpers", () => {
     expect(isLocalPreviewUrl("http://127.0.0.1:8000")).toBe(true);
     expect(isLocalPreviewUrl("http://localhost:3000/app")).toBe(true);
     expect(isLocalPreviewUrl("https://example.com")).toBe(false);
+  });
+
+  it("only allows http(s) preview URLs to be iframed", () => {
+    expect(safePreviewUrl("http://127.0.0.1:8000")).toBe(
+      "http://127.0.0.1:8000/"
+    );
+    expect(safePreviewUrl(" https://example.com/app ")).toBe(
+      "https://example.com/app"
+    );
+    expect(safePreviewUrl("javascript:alert(1)")).toBeNull();
+    expect(safePreviewUrl("data:text/html,<script>1</script>")).toBeNull();
+    expect(safePreviewUrl("not a url")).toBeNull();
+    expect(safePreviewUrl(null)).toBeNull();
+    expect(safePreviewUrl("")).toBeNull();
   });
 
   it("exposes npm run bridge as the start command", () => {
