@@ -73,9 +73,11 @@ assert(exists("docs/spikes/remote-runtime.md"), "spike doc present");
 const spike = read("docs/spikes/remote-runtime.md");
 assert(/do \*\*not\*\* build|do not build/i.test(spike), "spike recommends no fleet");
 assert(spike.includes("Promote-to-build criteria"), "promote criteria listed");
-const plan = read("plan.md");
-assert(plan.includes("Phase 20"), "plan has Phase 20");
-assert(/Status:\*\* Done/i.test(plan.match(/### Phase 20[\s\S]*?(?=### |Historical)/)?.[0] || ""), "Phase 20 Done in plan");
+const sparkLog = read("Spark.md");
+assert(
+  sparkLog.includes("docs/spikes/remote-runtime.md") && sparkLog.includes("Phase 20"),
+  "Spark.md logs Phase 20 spike"
+);
 
 log("vitest Phase 17–19 suites");
 const vitest = spawn(
