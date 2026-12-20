@@ -7,7 +7,6 @@
 import { spawn, spawnSync } from "child_process";
 import path from "path";
 import { fileURLToPath } from "url";
-import http from "http";
 import fs from "fs";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -83,7 +82,28 @@ const starterIndex = fs.readFileSync(
 assert(starterIndex.includes("landing"), "missing landing starter");
 assert(starterIndex.includes("dashboard"), "missing dashboard starter");
 assert(starterIndex.includes("crud"), "missing crud starter");
+assert(starterIndex.includes("saas"), "missing saas starter");
+assert(starterIndex.includes("storefront"), "missing storefront starter");
 assert(starterIndex.includes("FORBIDDEN"), "missing forced-backend guard");
+
+const bridgeLib = fs.readFileSync(
+  path.join(root, "src/lib/runtimeBridge.ts"),
+  "utf8"
+);
+assert(
+  bridgeLib.includes('BRIDGE_START_COMMAND = "npm run bridge"'),
+  "missing BRIDGE_START_COMMAND"
+);
+assert(bridgeLib.includes("bridgeStatusLabel"), "missing bridgeStatusLabel");
+const bridgePanel = fs.readFileSync(
+  path.join(root, "src/components/ide/NonWcPreviewPanel.tsx"),
+  "utf8"
+);
+assert(
+  bridgePanel.includes("BRIDGE_START_COMMAND"),
+  "panel should promote npm run bridge"
+);
+assert(bridgePanel.includes("Sync files again") || bridgePanel.includes("Sync"), "missing sync UX");
 
 // 3) Start bridge, probe health + sync
 log("--- spark-bridge ---");
@@ -100,13 +120,8 @@ const bridgeProc = spawn(
     stdio: ["ignore", "pipe", "pipe"],
   }
 );
-let bridgeOut = "";
-bridgeProc.stdout?.on("data", (d) => {
-  bridgeOut += d.toString();
-});
-bridgeProc.stderr?.on("data", (d) => {
-  bridgeOut += d.toString();
-});
+bridgeProc.stdout?.resume();
+bridgeProc.stderr?.resume();
 
 try {
   const up = await waitFor(`${BRIDGE}/health`, 30);

@@ -10,17 +10,28 @@ test.describe("guest → Landing starter", () => {
   }) => {
     await page.goto("/");
 
+    // Auth gate may already be dismissed (prior guest session in this browser).
     const guest = page.getByRole("button", { name: "Continue as Guest" });
-    // Wait for auth gate (hydration) — starters sit under a z-index overlay until guest.
-    await expect(guest).toBeVisible({ timeout: 30_000 });
-    await guest.click();
-    await expect(
-      page.getByRole("heading", { name: "Sign in to continue" })
-    ).toBeHidden({ timeout: 15_000 });
+    const starters = page.getByText("Instant starters · no database");
+    const signInHeading = page.getByRole("heading", {
+      name: "Sign in to continue",
+    });
 
-    await expect(
-      page.getByText("Instant starters · no database")
-    ).toBeVisible();
+    await Promise.race([
+      guest.waitFor({ state: "visible", timeout: 30_000 }),
+      starters.waitFor({ state: "visible", timeout: 30_000 }),
+    ]).catch(() => undefined);
+
+    if (await signInHeading.isVisible().catch(() => false)) {
+      await expect(guest).toBeVisible({ timeout: 5_000 });
+      await guest.click();
+      await expect(signInHeading).toBeHidden({ timeout: 15_000 });
+    } else if (await guest.isVisible().catch(() => false)) {
+      await guest.click();
+      await expect(signInHeading).toBeHidden({ timeout: 15_000 });
+    }
+
+    await expect(starters).toBeVisible({ timeout: 15_000 });
 
     const landing = page.getByRole("button", { name: "Landing page" });
     await expect(landing).toBeVisible();

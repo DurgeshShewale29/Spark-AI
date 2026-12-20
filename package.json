@@ -13,6 +13,7 @@
     "test:e2e": "playwright test",
     "smoke:phase1112": "node scripts/smoke-phase1112.mjs",
     "smoke:phase1316": "node scripts/smoke-phase1316.mjs",
+    "smoke:phase1720": "node scripts/smoke-phase1720.mjs",
     "smoke:deep": "node scripts/deep-test.mjs",
     "bridge": "node scripts/spark-bridge.mjs"
   },
