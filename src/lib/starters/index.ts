@@ -2,8 +2,15 @@ import type { ProjectFiles } from "@/lib/sanitizeFiles";
 import { landingFiles } from "./landing";
 import { dashboardFiles } from "./dashboard";
 import { crudFiles } from "./crud";
+import { saasFiles } from "./saas";
+import { storefrontFiles } from "./storefront";
 
-export type StarterId = "landing" | "dashboard" | "crud";
+export type StarterId =
+  | "landing"
+  | "dashboard"
+  | "crud"
+  | "saas"
+  | "storefront";
 
 export type StarterPack = {
   id: StarterId;
@@ -35,6 +42,20 @@ const PACKS: StarterPack[] = [
     description: "Add / edit / delete in memory — no database",
     framework: "react-vite",
     files: crudFiles,
+  },
+  {
+    id: "saas",
+    label: "SaaS marketing",
+    description: "Pricing + sign-in UI — no real auth/DB",
+    framework: "react-vite",
+    files: saasFiles,
+  },
+  {
+    id: "storefront",
+    label: "Storefront",
+    description: "Catalog + in-memory cart — no payments",
+    framework: "react-vite",
+    files: storefrontFiles,
   },
 ];
 

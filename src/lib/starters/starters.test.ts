@@ -6,9 +6,9 @@ import {
 } from "./index";
 
 describe("starters", () => {
-  it("exposes landing, dashboard, and crud packs", () => {
+  it("exposes landing, dashboard, crud, saas, and storefront packs", () => {
     const ids = listStarters().map((s) => s.id).sort();
-    expect(ids).toEqual(["crud", "dashboard", "landing"]);
+    expect(ids).toEqual(["crud", "dashboard", "landing", "saas", "storefront"]);
   });
 
   it("never ships forced DB/API paths", () => {
@@ -22,6 +22,17 @@ describe("starters", () => {
 
   it("getStarter resolves known ids", () => {
     expect(getStarter("landing")?.label).toMatch(/landing/i);
+    expect(getStarter("saas")?.label).toMatch(/saas/i);
+    expect(getStarter("storefront")?.description).toMatch(/cart/i);
     expect(getStarter("nope")).toBeUndefined();
+  });
+
+  it("saas and storefront stay UI-only (no prisma/env/api)", () => {
+    for (const id of ["saas", "storefront"] as const) {
+      const pack = getStarter(id)!;
+      const paths = Object.keys(pack.files).join("\n");
+      expect(paths).not.toMatch(/prisma|\.env|app\/api|lib\/db/i);
+      expect(pack.files["/src/App.tsx"]).toMatch(/useState/);
+    }
   });
 });
