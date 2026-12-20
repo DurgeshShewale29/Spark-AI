@@ -45,6 +45,7 @@ next-env.d.ts
 
 # local planning / scratch
 /plan.md
+/.cursor/
 *.local.md
 
 # Phase 15 local runtime bridge sync output

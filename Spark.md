@@ -208,7 +208,7 @@ Prompt + mode → Router → Planner (plot)
 
 | Layer | Role | Not the same as |
 |-------|------|-----------------|
-| **Bugbot** (Cursor → GitHub PRs) | Reviews *Spark repo* diffs; rules in `.cursor/BUGBOT.md` | In-app Debug / pipeline Reviewer |
+| **Bugbot** (Cursor → GitHub PRs) | Reviews *Spark repo* diffs; default rules (project rules kept local) | In-app Debug / pipeline Reviewer |
 | **Pipeline Reviewer** | Dedupes agent file XML for *user apps* | Bugbot / IDE PatchReviewModal |
 | **Debug / Fix + Problems** | Surgical patches from findings / runtime errors | GitHub PR review |
 | **PatchReviewModal** | Diff-before-apply in the IDE workspace | Bugbot comments |
@@ -245,8 +245,6 @@ src/app/api/rules/            Hive CRUD
 src/app/admin/                Hive admin UI
 src/lib/agents/               Pipeline, tools, orchestrator, specialists
 .github/workflows/ci.yml      Lint + vitest + build
-.cursor/BUGBOT.md             Bugbot PR-review rules (not editor *.mdc rules)
-.cursor/rules/*.mdc           Cursor Project Rules (domain guidance for editing Spark)
 src/lib/codebaseRag.ts        Phase 8 RAG
 src/lib/terminalErrors.ts     Phase 1 compile capture
 src/lib/projectProfile.ts     Stack profiles
